@@ -1,6 +1,6 @@
 [project]
 name = "scf-auto-crosswalker"
-version = "0.1.0"
+version = "0.2.0"
 description = "LLM-suggested mappings from IT policies and cloud findings to Secure Controls Framework (SCF) controls, checked against the SCF database, for human review"
 license = "MIT"
 license-files = ["LICENSE"]
