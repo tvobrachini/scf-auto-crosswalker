@@ -464,3 +464,98 @@ def test_embeddings_memo_handles_concurrent_updates(scf_sample, fake_embeddings)
 
     for corpus, emb in zip(corpora, results):
         assert emb.shape[0] == len(corpus)
+
+
+def test_embedding_cache_reloads_from_disk_after_memo_clear(
+    monkeypatch, scf_sample, fake_embeddings
+):
+    first = mapper._build_or_load_embeddings(scf_sample)
+    calls = len(fake_embeddings.encode_calls)
+
+    monkeypatch.setattr(mapper, "_embeddings_memo", {})
+    reloaded = mapper._build_or_load_embeddings(scf_sample)
+
+    assert np.array_equal(reloaded, first)
+    assert len(fake_embeddings.encode_calls) == calls
+
+
+def test_embedding_cache_cleans_up_temp_file_when_replace_fails(
+    monkeypatch, scf_sample, fake_embeddings, caplog
+):
+    from pathlib import Path
+
+    def fail_replace(_src, _dst):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(mapper.os, "replace", fail_replace)
+
+    with caplog.at_level("WARNING", logger=mapper.logger.name):
+        embeddings = mapper._build_or_load_embeddings(scf_sample)
+
+    cache_path = Path(mapper.EMBEDDINGS_CACHE_FILE)
+    assert embeddings.shape[0] == len(scf_sample)
+    assert not cache_path.exists()
+    assert list(cache_path.parent.glob("*.part")) == []
+    assert "Could not write the embeddings cache" in caplog.text
+
+
+def test_get_embedding_model_delegates_to_sentence_transformer_loader(monkeypatch):
+    sentinel = object()
+    calls = []
+
+    def fake_loader():
+        calls.append(True)
+        return sentinel
+
+    monkeypatch.setattr(mapper, "_load_sentence_transformer", fake_loader)
+
+    assert mapper._get_embedding_model() is sentinel
+    assert calls == [True]
+
+
+def test_get_embedding_model_loads_configured_sentence_transformer(monkeypatch):
+    loaded = []
+
+    class FakeSentenceTransformer:
+        def __init__(self, model_name):
+            loaded.append(model_name)
+
+    mapper._load_sentence_transformer.clear()
+    monkeypatch.setattr(mapper, "SentenceTransformer", FakeSentenceTransformer)
+    try:
+        model = mapper._get_embedding_model()
+        assert isinstance(model, FakeSentenceTransformer)
+        assert loaded == [mapper._EMBEDDING_MODEL_NAME]
+    finally:
+        mapper._load_sentence_transformer.clear()
+
+
+@pytest.mark.parametrize("text", ["", "   ", "\n\t"])
+def test_chunk_words_preserves_blank_text_as_single_chunk(text):
+    assert mapper._chunk_words(text) == [text]
+
+
+def test_semantic_filter_empty_database_skips_embedding_model(monkeypatch):
+    def fail_if_called():
+        raise AssertionError("_get_embedding_model should not be called")
+
+    monkeypatch.setattr(mapper, "_get_embedding_model", fail_if_called)
+
+    assert mapper._semantic_filter("query", []) == []
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        (None, "intersects"),
+        (123, "intersects"),
+        ("unknown_relation", "intersects"),
+        ("unequal", "intersects"),
+        ("not relevant", "no_relationship"),
+        ("partial_subset", "subset"),
+        ("partial_superset", "superset"),
+        ("mostly_equal", "equal"),
+    ],
+)
+def test_normalize_relationship_handles_fallbacks_and_non_strings(raw, expected):
+    assert mapper._normalize_relationship(raw) == expected
