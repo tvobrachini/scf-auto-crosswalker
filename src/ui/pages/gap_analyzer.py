@@ -12,7 +12,7 @@ from gap_analysis import (
     detect_status_column,
     framework_columns,
 )
-from mapper import load_scf_database
+from mapper import load_scf_database, scf_database_problem
 from ui.common import (
     Labels,
     fingerprint,
@@ -22,6 +22,14 @@ from ui.common import (
     resolve_lab_file,
     show_if_current,
 )
+
+
+def _preview_ids(items: list[str]) -> str:
+    """Format up to 15 IDs for notices, noting how many more were omitted."""
+    shown = md_escape(", ".join(items[:15]))
+    if len(items) > 15:
+        return f"{shown} ... (+{len(items) - 15} more)"
+    return shown
 
 
 def render(labels: Labels, lab_data_dir: str) -> None:
@@ -34,7 +42,7 @@ def render(labels: Labels, lab_data_dir: str) -> None:
 
     scf_db = load_scf_database()
     if not scf_db:
-        st.error("SCF database missing. Please download it using the sidebar.")
+        st.error(scf_database_problem())
         return
 
     common_frameworks = [
@@ -57,12 +65,12 @@ def render(labels: Labels, lab_data_dir: str) -> None:
         selected_column = colF2.selectbox(
             f"{labels.catalog_short} crosswalk column",
             matching_columns,
-            help="SCF can have more than one column for a framework (for example, two editions). Pick the one you are assessing against.",
+            help=f"The {labels.catalog_label} can have more than one column for a framework (for example, two editions). Pick the one you are assessing against.",
         )
         selected_columns = [selected_column]
     else:
         colF2.warning(
-            f"The downloaded SCF data has no crosswalk column for {target_framework}."
+            f"The {labels.catalog_label} data has no crosswalk column for {target_framework}."
         )
 
     st.markdown("---")
@@ -84,6 +92,11 @@ def render(labels: Labels, lab_data_dir: str) -> None:
 
         df_existing = None
         if uploaded_csv:
+            if selected_lab_csv != "None":
+                st.warning(
+                    f"More than one input is set. Using **{md_escape(uploaded_csv.name)}**; "
+                    f"ignoring {md_escape(selected_lab_csv)}. Clear the other to avoid confusion."
+                )
             df_existing = read_uploaded_csv(uploaded_csv)
         elif selected_lab_csv != "None":
             resolved_csv = resolve_lab_file(lab_data_dir, selected_lab_csv)
@@ -126,6 +139,10 @@ def render(labels: Labels, lab_data_dir: str) -> None:
                     values,
                     default=default_in_place_statuses(values),
                 )
+                if not in_place:
+                    st.warning(
+                        "No in-place statuses are selected, so no controls in your list will be counted as listed."
+                    )
         else:
             st.info("Awaiting input data...")
 
@@ -152,7 +169,9 @@ def render(labels: Labels, lab_data_dir: str) -> None:
             st.warning("Please upload your existing controls list.")
             st.session_state.pop("gap_report", None)
         elif not selected_columns:
-            st.warning("Pick a framework that the SCF data has a column for.")
+            st.warning(
+                f"Pick a framework that the {labels.catalog_label} data has a column for."
+            )
             st.session_state.pop("gap_report", None)
         else:
             st.session_state["gap_report"] = {
@@ -165,6 +184,8 @@ def render(labels: Labels, lab_data_dir: str) -> None:
                     in_place,
                 ),
                 "framework": target_framework,
+                "status_column": status_column,
+                "in_place": list(in_place),
                 "fingerprint": gap_fingerprint,
             }
 
@@ -176,28 +197,47 @@ def render(labels: Labels, lab_data_dir: str) -> None:
         if report.unknown_ids:
             st.warning(
                 f"{len(report.unknown_ids)} ID(s) in your list are not {labels.catalog_short} control IDs "
-                f"and cannot match anything: {md_escape(', '.join(report.unknown_ids[:15]))}"
-                + (" ..." if len(report.unknown_ids) > 15 else "")
+                f"and cannot match anything: {_preview_ids(report.unknown_ids)}"
             )
         if report.excluded_by_status:
             st.info(
                 f"{len(report.excluded_by_status)} {labels.catalog_short} ID(s) in your list were not counted "
-                f"because of their status: {md_escape(', '.join(report.excluded_by_status[:15]))}"
+                f"because of their status: {_preview_ids(report.excluded_by_status)}"
             )
 
         if not report.rows:
             st.error(
-                f"No SCF controls map to {framework_label} in the downloaded data."
+                f"No {labels.catalog_short} controls map to {md_escape(framework_label)} "
+                f"in the {labels.catalog_label} data."
             )
         else:
             df_req = pd.DataFrame(report.rows)
             df_gaps = df_req[df_req["Status"] == STATUS_GAP]
 
+            used_status_col = gap_state.get("status_column")
+            used_in_place = gap_state.get("in_place", [])
+            if used_status_col:
+                in_place_label = (
+                    md_escape(", ".join(used_in_place))
+                    if used_in_place
+                    else "none selected"
+                )
+                status_trail = (
+                    f"Status column: **{md_escape(used_status_col)}** "
+                    f"(in-place: {in_place_label})"
+                )
+            else:
+                status_trail = "Status column: **ignored**"
+
             st.markdown(f"### Gap profile: {md_escape(framework_label)}")
+            st.caption(f"ID column: **{md_escape(report.id_column)}** · {status_trail}")
             n_req = len(report.requirements)
+            st.markdown("**By requirement**")
             col_r1, col_r2, col_r3 = st.columns(3)
             col_r1.metric(
-                f"Requirements {labels.catalog_short} maps controls to", n_req
+                f"Requirements {labels.catalog_short} maps controls to",
+                n_req,
+                border=True,
             )
             col_r2.metric(
                 "✅ With a listed control",
@@ -208,18 +248,25 @@ def render(labels: Labels, lab_data_dir: str) -> None:
                 else None,
                 delta_color="off",
                 delta_arrow="off",
+                border=True,
             )
-            col_r3.metric("❌ With none", n_req - report.requirements_addressed)
+            col_r3.metric(
+                "❌ With none", n_req - report.requirements_addressed, border=True
+            )
+            st.markdown("**By control**")
             col_m1, col_m2, col_m3 = st.columns(3)
-            col_m1.metric(f"{labels.catalog_short} controls mapped", len(report.rows))
+            col_m1.metric(
+                f"{labels.catalog_short} controls mapped", len(report.rows), border=True
+            )
             col_m2.metric(
                 "✅ Listed in your controls",
                 report.covered,
                 delta=f"{report.covered / len(report.rows) * 100:.1f}% of mapped",
                 delta_color="off",
                 delta_arrow="off",
+                border=True,
             )
-            col_m3.metric("❌ Not listed", report.gaps)
+            col_m3.metric("❌ Not listed", report.gaps, border=True)
             st.caption(
                 "Requirements are the framework's own references as the "
                 f"{labels.catalog_short} crosswalk cites them (SOC 2 points of focus roll up to "
@@ -247,7 +294,7 @@ def render(labels: Labels, lab_data_dir: str) -> None:
                 ]
             )
             with tab_reqs:
-                st.dataframe(df_reqs, width="stretch")
+                st.dataframe(df_reqs, width="stretch", hide_index=True)
                 st.download_button(
                     "📥 Download Requirements as CSV",
                     data=to_safe_csv(df_reqs),
@@ -257,10 +304,10 @@ def render(labels: Labels, lab_data_dir: str) -> None:
             with tab_gaps:
                 if df_gaps.empty:
                     st.success(
-                        "Every SCF control mapped to this framework is listed in your controls."
+                        f"Every {labels.catalog_short} control mapped to this framework is listed in your controls."
                     )
                 else:
-                    st.dataframe(df_gaps, width="stretch")
+                    st.dataframe(df_gaps, width="stretch", hide_index=True)
                     st.download_button(
                         "📥 Download Gaps as CSV",
                         data=to_safe_csv(df_gaps),
@@ -269,7 +316,7 @@ def render(labels: Labels, lab_data_dir: str) -> None:
                         type="primary",
                     )
             with tab_all:
-                st.dataframe(df_req, width="stretch")
+                st.dataframe(df_req, width="stretch", hide_index=True)
                 st.download_button(
                     "📥 Download Full Checklist as CSV",
                     data=to_safe_csv(df_req),

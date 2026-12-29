@@ -38,8 +38,13 @@ from ui.common import (
 
 def render(labels: Labels, lab_data_dir: str) -> None:
     st.title("🔍 SCF Auto-Crosswalker")
+    catalog_desc = (
+        "Secure Controls Framework (SCF)"
+        if not labels.demo_mode
+        else labels.catalog_label
+    )
     st.markdown(
-        "Suggest the Secure Controls Framework (SCF) controls that best match an IT policy, "
+        f"Suggest the {catalog_desc} controls that best match an IT policy, "
         "a document, or a batch of AWS Security Hub findings. Suggestions are for review by a person."
     )
 
@@ -80,26 +85,34 @@ def render(labels: Labels, lab_data_dir: str) -> None:
                 if resolved is None:
                     st.error("Invalid file selection.")
                 else:
-                    with open(resolved, "r", encoding="utf-8") as f:
-                        if selected_lab_file.endswith(".json"):
-                            data = json.load(f)
-                            if is_securityhub_export(data):
-                                batch_findings = data["Findings"]
-                                st.info(
-                                    f"Loaded Lab Batch: {len(batch_findings)} findings ready to map."
-                                )
+                    try:
+                        with open(resolved, "r", encoding="utf-8") as f:
+                            if selected_lab_file.lower().endswith(".json"):
+                                data = json.load(f)
+                                if is_securityhub_export(data):
+                                    batch_findings = data["Findings"]
+                                    st.info(
+                                        f"Loaded Lab Batch: {len(batch_findings)} findings ready to map."
+                                    )
+                                else:
+                                    input_text = finding_to_text(data)
+                                    single_source_id = finding_control_id(data)
+                                    st.info(
+                                        f"Loaded Lab File: {md_escape(selected_lab_file)}"
+                                    )
                             else:
-                                input_text = finding_to_text(data)
-                                single_source_id = finding_control_id(data)
-                                st.info(f"Loaded Lab File: {selected_lab_file}")
-                        else:
-                            input_text = f.read()
-                            st.info(f"Loaded Lab File: {selected_lab_file}")
-                    input_label = selected_lab_file
-
-                    if not batch_findings:
-                        with st.expander("View Lab File Contents"):
-                            st.code(input_text)
+                                input_text = f.read()
+                                st.info(
+                                    f"Loaded Lab File: {md_escape(selected_lab_file)}"
+                                )
+                        input_label = selected_lab_file
+                        if not batch_findings:
+                            with st.expander("View Lab File Contents"):
+                                st.code(input_text)
+                    except (OSError, ValueError) as e:
+                        st.error(
+                            f"Could not load lab file {md_escape(selected_lab_file)}: {md_escape(e)}"
+                        )
 
         if text_input.strip():
             if batch_findings or input_text.strip():
@@ -117,13 +130,14 @@ def render(labels: Labels, lab_data_dir: str) -> None:
 
         if uploaded_file is not None:
             try:
-                if uploaded_file.name.endswith(".pdf"):
+                lower_name = uploaded_file.name.lower()
+                if lower_name.endswith(".pdf"):
                     with st.spinner("Extracting text from the PDF..."):
                         up_text, page_count, cut = extract_pdf_text(uploaded_file)
                     st.success(f"Extracted text from {page_count} PDF pages.")
                     if cut:
                         st.warning(f"Only the first {MAX_PDF_PAGES} pages are used.")
-                elif uploaded_file.name.endswith(".json"):
+                elif lower_name.endswith(".json"):
                     data = json.load(uploaded_file)
                     if is_securityhub_export(data):
                         up_batch = data["Findings"]
@@ -146,7 +160,9 @@ def render(labels: Labels, lab_data_dir: str) -> None:
                         st.success("Loaded the text file.")
                 up_label = uploaded_file.name
             except Exception as e:
-                st.error(f"Error reading file: {e}")
+                up_text = ""
+                up_batch = []
+                st.error(f"Error reading file: {md_escape(e)}")
 
     # One input is used, never a mix. An upload wins over the lab sample and
     # pasted text, and the page says what was set aside, so a result is never
@@ -233,7 +249,9 @@ def render(labels: Labels, lab_data_dir: str) -> None:
         if not state["is_batch"]:
             [r] = results
             render_rejected(r.rejected, labels.catalog_short)
-            render_unverified_quotes(r.unverified_quotes)
+            render_unverified_quotes(
+                r.unverified_quotes, catalog_short=labels.catalog_short
+            )
             if r.capped:
                 st.caption(
                     f"The model also suggested {md_escape(', '.join(r.capped))}, "
@@ -254,37 +272,56 @@ def render(labels: Labels, lab_data_dir: str) -> None:
                     st.markdown(
                         f"**Control Description ({labels.catalog_label}):** {md_escape(m.description)}"
                     )
-                    rel_str = (
-                        getattr(m, "relationship", "intersects")
-                        .replace("_", " ")
-                        .title()
-                    )
+                    rel_str = m.relationship.replace("_", " ").title()
                     st.markdown(f"**NIST IR 8477 Relationship:** `{rel_str}`")
-                    if getattr(m, "source_quote", ""):
+                    if m.source_quote:
                         st.markdown(
                             f'**Source Clause:** *"{md_escape(m.source_quote)}"*'
                         )
-                    if getattr(m, "control_quote", ""):
+                    if m.control_quote:
                         st.markdown(
                             f'**Control Clause:** *"{md_escape(m.control_quote)}"*'
+                        )
+                    unverified_for_control = [
+                        kind
+                        for kind in ("source", "control")
+                        if f"{m.control_id}:{kind}" in r.unverified_quotes
+                    ]
+                    if unverified_for_control:
+                        st.caption(
+                            f"Removed unverified {', '.join(unverified_for_control)} quote(s) not found verbatim in the text."
                         )
                     st.markdown(
                         f"**Model Justification:** {md_escape(m.justification)}"
                     )
-                    st.progress(m.confidence / 100.0)
+                    st.progress(
+                        m.confidence / 100.0,
+                        text=f"Model confidence: {m.confidence}%",
+                    )
                     render_regulations(m.regulations, labels.catalog_label)
         else:
             summary = aggregate(results, scf_dict)
             render_rejected(all_rejected(results), labels.catalog_short)
-            render_unverified_quotes(all_unverified(results))
-            st.success("Batch mapping complete.")
-            st.markdown(f"### 🎯 {len(summary)} Suggested Controls")
-            st.info(
-                f"Suggestions for {len(results)} findings ({unique_model_calls([r.input for r in results])} distinct), "
-                f"merged by control and ranked by Priority Score: {labels.catalog_short} relative weight × the sum of "
-                "model confidences / 100 across the distinct findings that mapped to it (identical "
-                "findings, such as one control failing on many resources, count once)."
+            render_unverified_quotes(
+                all_unverified(results), catalog_short=labels.catalog_short
             )
+            failed = sum(1 for r in results if r.error)
+            if failed == len(results):
+                st.error(f"Batch mapping failed for all {failed} finding(s).")
+            else:
+                if failed:
+                    st.warning(
+                        f"Batch mapping completed with {failed} of {len(results)} finding(s) failing."
+                    )
+                else:
+                    st.success("Batch mapping complete.")
+                st.markdown(f"### 🎯 {len(summary)} Suggested Controls")
+                st.info(
+                    f"Suggestions for {len(results)} findings ({unique_model_calls([r.input for r in results])} distinct), "
+                    f"merged by control and ranked by Priority Score: {labels.catalog_short} relative weight × the sum of "
+                    "model confidences / 100 across the distinct findings that mapped to it (identical "
+                    "findings, such as one control failing on many resources, count once)."
+                )
             for m_idx, row in enumerate(summary):
                 with st.expander(
                     f"#{m_idx + 1} | {row['SCF Control ID']} (Score: {row['Priority Score']}) | Findings: {row['Findings']}",
@@ -293,6 +330,18 @@ def render(labels: Labels, lab_data_dir: str) -> None:
                     st.markdown(
                         f"**Control Description ({labels.catalog_label}):** {md_escape(row['Control Description'])}"
                     )
+                    rel_str = row["Relationship"].replace("_", " ").title()
+                    st.markdown(
+                        f"**NIST IR 8477 Relationship:** `{md_escape(rel_str)}`"
+                    )
+                    if row["Source Clause"]:
+                        st.markdown(
+                            f'**Source Clause:** *"{md_escape(row["Source Clause"])}"*'
+                        )
+                    if row["Control Clause"]:
+                        st.markdown(
+                            f'**Control Clause:** *"{md_escape(row["Control Clause"])}"*'
+                        )
                     st.markdown(
                         f"**Sample Model Justification:** {md_escape(row['Sample Model Justification'])}"
                     )
@@ -300,7 +349,13 @@ def render(labels: Labels, lab_data_dir: str) -> None:
                         "**Source controls / findings:** "
                         + md_escape(", ".join(row["Source Controls"]))
                     )
-                    st.progress(row["Average Model Confidence (%)"] / 100.0)
+                    st.caption(
+                        f"Weight: {row['Weight']} | Distinct findings: {row['Distinct Findings']} (total: {row['Findings']})"
+                    )
+                    st.progress(
+                        row["Average Model Confidence (%)"] / 100.0,
+                        text=f"Average model confidence: {row['Average Model Confidence (%)']}%",
+                    )
                     render_regulations(row["Regulations"], labels.catalog_label)
 
         details = detail_rows(results)
@@ -308,7 +363,10 @@ def render(labels: Labels, lab_data_dir: str) -> None:
             st.markdown("---")
             col_csv1, col_csv2, col_csv3 = st.columns([1, 2, 1])
             with col_csv2:
-                st.success(f"{len(details)} suggestions ready to export.")
+                st.markdown(f"#### Export ({len(details)} suggestions)")
+                st.caption(
+                    "Draft suggestions only: every mapping (CSV and OSCAL status draft) is unreviewed and requires human verification."
+                )
                 if state["is_batch"] and summary:
                     summary_df = pd.DataFrame(summary).drop(columns=["Regulations"])
                     summary_df["Source Controls"] = summary_df["Source Controls"].map(

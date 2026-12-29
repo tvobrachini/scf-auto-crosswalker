@@ -23,8 +23,8 @@ from ui.common import (
 def render(labels: Labels, lab_data_dir: str) -> None:
     st.title("🎯 Audit Scope Analyzer")
     st.markdown(
-        "Paste or upload an audit scope document and the model will suggest SCF domains and "
-        "controls to test. Suggested domains and control IDs are checked against the SCF database."
+        f"Paste or upload an audit scope document and the model will suggest {labels.catalog_short} domains and "
+        f"controls to test. Suggested domains and control IDs are checked against the {labels.catalog_label}."
     )
 
     scf_db = load_scf_database()
@@ -36,7 +36,12 @@ def render(labels: Labels, lab_data_dir: str) -> None:
         ["📝 Paste Scope Document", "📄 Upload Scope (TXT/PDF)"]
     )
 
+    input_label = "Input"
     scope_text = ""
+    ignored: list[str] = []
+
+    up_label = "Input"
+    up_text = ""
 
     with tab_text:
         text_input = st.text_area(
@@ -55,14 +60,25 @@ def render(labels: Labels, lab_data_dir: str) -> None:
                 if resolved is None:
                     st.error("Invalid file selection.")
                 else:
-                    with open(resolved, "r", encoding="utf-8") as f:
-                        scope_text = f.read()
-                    st.info(f"Loaded: {selected_lab_txt}")
-                    with st.expander("View File Contents"):
-                        st.code(scope_text)
+                    try:
+                        with open(resolved, "r", encoding="utf-8") as f:
+                            scope_text = f.read()
+                        input_label = selected_lab_txt
+                        st.info(f"Loaded: {md_escape(selected_lab_txt)}")
+                        with st.expander("View File Contents"):
+                            st.code(scope_text)
+                    except (OSError, ValueError) as e:
+                        scope_text = ""
+                        st.error(
+                            f"Could not load lab file {md_escape(selected_lab_txt)}: {md_escape(e)}"
+                        )
 
         if text_input.strip():
-            scope_text = text_input
+            if scope_text.strip():
+                ignored = ["pasted text"]
+            else:
+                scope_text = text_input
+                input_label = "Pasted text"
 
     with tab_file:
         uploaded_scope = st.file_uploader(
@@ -72,17 +88,37 @@ def render(labels: Labels, lab_data_dir: str) -> None:
         )
         if uploaded_scope is not None:
             try:
-                if uploaded_scope.name.endswith(".pdf"):
-                    scope_text, _, cut = extract_pdf_text(uploaded_scope)
+                if uploaded_scope.name.lower().endswith(".pdf"):
+                    with st.spinner("Extracting text from the PDF..."):
+                        up_text, _, cut = extract_pdf_text(uploaded_scope)
                     if cut:
                         st.warning(f"Only the first {MAX_PDF_PAGES} pages are used.")
                 else:
-                    scope_text = uploaded_scope.getvalue().decode("utf-8")
-                st.success(f"Loaded: {uploaded_scope.name}")
+                    up_text = uploaded_scope.getvalue().decode("utf-8")
+                up_label = uploaded_scope.name
+                if up_text.strip():
+                    st.success(f"Loaded: {md_escape(uploaded_scope.name)}")
+                else:
+                    st.warning(
+                        f"No text found in {md_escape(uploaded_scope.name)}; ignoring the empty upload."
+                    )
             except UnicodeDecodeError:
+                up_text = ""
                 st.error("File encoding not supported. Please upload a UTF-8 file.")
             except Exception as e:
-                st.error(f"Error reading file: {e}")
+                up_text = ""
+                st.error(f"Error reading file: {md_escape(e)}")
+
+    if up_text.strip():
+        if scope_text.strip():
+            ignored.append(input_label)
+        scope_text = up_text
+        input_label = up_label
+    if ignored:
+        st.warning(
+            f"More than one input is set. Using **{md_escape(input_label)}**; "
+            f"ignoring {md_escape(', '.join(ignored))}. Clear the others to avoid confusion."
+        )
 
     scope_fingerprint = fingerprint(scope_text)
 
@@ -116,7 +152,8 @@ def render(labels: Labels, lab_data_dir: str) -> None:
     scope_state = show_if_current("scope_result", scope_fingerprint)
     result = scope_state["result"] if scope_state else None
     if result:
-        st.success("Suggestions ready. Review each one.")
+        if result.recommended_control_ids:
+            st.success("Suggestions ready. Review each one.")
         render_rejected(result.rejected_control_ids, labels.catalog_short)
         render_rejected(
             result.rejected_domains, labels.catalog_short, what="domain names"
@@ -143,18 +180,31 @@ def render(labels: Labels, lab_data_dir: str) -> None:
         with col_c:
             st.markdown("### Suggested Controls to Test")
             if not result.recommended_control_ids:
-                st.warning("The model returned no valid SCF control IDs.")
+                st.warning(
+                    f"The model returned no valid {labels.catalog_short} control IDs."
+                )
             for cid in result.recommended_control_ids:
                 control_info = scf_dict.get(cid, {})
                 description = control_info.get("description", "")
-                st.markdown(f"- `{cid}` — {md_escape(description[:80])}...")
+                question = control_info.get("question", "")
+                erl = control_info.get("erl", "")
+                bullet_lines = [f"- `{cid}` — {md_escape(description)}"]
+                if question:
+                    bullet_lines.append(
+                        f"  - **Control Question:** {md_escape(question)}"
+                    )
+                if erl:
+                    bullet_lines.append(
+                        f"  - **Evidence Request List:** {md_escape(erl)}"
+                    )
+                st.markdown("\n".join(bullet_lines))
                 control_rows.append(
                     {
                         "Control ID": cid,
                         "Domain": control_info.get("domain", ""),
                         "Description": description,
-                        "SCF Control Question": control_info.get("question", ""),
-                        "Evidence Request List": control_info.get("erl", ""),
+                        f"{labels.catalog_short} Control Question": question,
+                        "Evidence Request List": erl,
                     }
                 )
 

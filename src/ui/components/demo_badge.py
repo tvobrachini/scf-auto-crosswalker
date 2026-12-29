@@ -19,13 +19,13 @@ _STYLE = (
 
 def render_demo_badge(detail: bool = True) -> None:
     """A prominent DEMO MODE banner. Rendered on every page when DEMO_MODE is on."""
-    body = f"🧪 {html.escape(DEMO_BADGE)}"
+    body = f'<span aria-hidden="true">🧪</span> {html.escape(DEMO_BADGE)}'
     if detail:
         body += (
             '<div style="font-weight:400;font-size:0.85rem;margin-top:0.25rem">'
             f"{html.escape(DEMO_DETAIL)}</div>"
         )
     st.markdown(
-        f'<div class="demo-badge" style="{_STYLE}">{body}</div>',
+        f'<div class="demo-badge" role="status" style="{_STYLE}">{body}</div>',
         unsafe_allow_html=True,
     )
