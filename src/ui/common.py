@@ -160,10 +160,10 @@ def render_rejected(rejected: list[str], catalog_short: str, what: str = "IDs") 
         )
 
 
-def render_unverified_quotes(unverified: list[str]) -> None:
+def render_unverified_quotes(unverified: list[str], catalog_short: str = "SCF") -> None:
     if unverified:
         st.warning(
-            "Some quotes the model gave were not found in the input or in the SCF "
+            f"Some quotes the model gave were not found in the input or in the {catalog_short} "
             "text, so they were removed (control ID, then which quote): "
             + ", ".join(md_escape(u) for u in unverified)
         )

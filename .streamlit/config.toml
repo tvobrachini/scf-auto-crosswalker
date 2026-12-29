@@ -5,6 +5,13 @@
 # does not need to.
 gatherUsageStats = false
 
+[theme]
+base = "dark"
+primaryColor = "#8A05BE"
+backgroundColor = "#0a0a0a"
+secondaryBackgroundColor = "#121212"
+textColor = "#ededed"
+
 [server]
 # The file watcher walks every imported module, including transformers' lazy
 # modules, and logs a traceback for each optional dependency that is missing

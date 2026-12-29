@@ -88,7 +88,8 @@ def render_sidebar() -> str:
 
         st.markdown("---")
         st.info(
-            "SCF data © Secure Controls Framework (securecontrolsframework.com), "
+            "SCF data © Secure Controls Framework  \n"
+            "[securecontrolsframework.com](https://securecontrolsframework.com), "
             "licensed CC BY-ND 4.0. It is downloaded at runtime and not redistributed."
         )
 
