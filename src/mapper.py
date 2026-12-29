@@ -5,6 +5,7 @@ import math
 import os
 import re
 import tempfile
+import threading
 
 import openai
 import numpy as np
@@ -78,21 +79,32 @@ VALID_RELATIONSHIPS = frozenset(
 )
 
 
+_NO_RELATIONSHIP = re.compile(
+    r"(?:^|_)(?:no|not|non|none)_?(?:(?:a|direct)_)*(?:rel|relation|relationship|related|relevant)(?:_|$)"
+)
+_NEGATED_RELATIONSHIP = re.compile(
+    r"(?:^|_)(?:not|no|non|none|cannot|neither|nor)(?:_(?:a|an|the|direct|exact|strict|full|fully|is|truly|really|necessarily))*_?(?:subset|superset|equal)|unequal"
+)
+_SET_RELATION_WORD = re.compile(r"(?:^|_)(?:subset|superset|equal)(?:_|$)")
+
+
 def _normalize_relationship(val: object) -> str:
     """Normalize NIST IR 8477 relationship values."""
     if not isinstance(val, str):
         return "intersects"
-    clean = val.strip().lower().replace("-", "_").replace(" ", "_")
+    clean = re.sub(r"[^a-z0-9]+", "_", val.strip().lower()).strip("_")
     if clean in VALID_RELATIONSHIPS:
         return clean
+    if _NO_RELATIONSHIP.search(clean) and not _SET_RELATION_WORD.search(clean):
+        return "no_relationship"
+    if _NEGATED_RELATIONSHIP.search(clean):
+        return "intersects"
     if "subset" in clean:
         return "subset"
     if "superset" in clean:
         return "superset"
     if "equal" in clean:
         return "equal"
-    if "no" in clean and "rel" in clean:
-        return "no_relationship"
     return "intersects"
 
 
@@ -105,7 +117,7 @@ class _LLMMappedControl(BaseModel):
     control_id: str = Field(
         description="The exact SCF control ID from the provided list, e.g. 'GOV-01'"
     )
-    relationship: str = Field(
+    relationship: str | None = Field(
         default="intersects",
         description=(
             "NIST IR 8477 set-theory relationship between the input and the SCF control: "
@@ -118,11 +130,11 @@ class _LLMMappedControl(BaseModel):
     confidence: float = Field(
         description="Your confidence from 0 to 100 that this control matches the input"
     )
-    source_quote: str = Field(
+    source_quote: str | None = Field(
         default="",
         description="Verbatim excerpt or key clause from the user's input supporting this mapping.",
     )
-    control_quote: str = Field(
+    control_quote: str | None = Field(
         default="",
         description="Verbatim excerpt or key clause from the candidate SCF control text supporting this mapping.",
     )
@@ -332,6 +344,7 @@ def _fingerprint(texts: list[str]) -> str:
 # In-process copy of the last embeddings loaded, keyed by fingerprint, so a
 # batch of findings does not re-read the cache file for every finding.
 _embeddings_memo: dict[str, np.ndarray] = {}
+_embeddings_memo_lock = threading.Lock()
 
 
 def _write_embeddings_cache(embeddings: np.ndarray, fingerprint: str) -> None:
@@ -364,8 +377,10 @@ def _build_or_load_embeddings(scf_data: list[dict]) -> np.ndarray:
         return _get_embedding_model().encode(texts, convert_to_numpy=True)
     fingerprint = _fingerprint(texts)
 
-    if fingerprint in _embeddings_memo:
-        return _embeddings_memo[fingerprint]
+    with _embeddings_memo_lock:
+        memo = _embeddings_memo.get(fingerprint)
+    if memo is not None:
+        return memo
 
     if os.path.exists(EMBEDDINGS_CACHE_FILE):
         try:
@@ -375,8 +390,9 @@ def _build_or_load_embeddings(scf_data: list[dict]) -> np.ndarray:
                 ].shape[0] == len(scf_data):
                     logger.info("Loaded cached SCF embeddings.")
                     embeddings = cached["embeddings"]
-                    _embeddings_memo.clear()
-                    _embeddings_memo[fingerprint] = embeddings
+                    with _embeddings_memo_lock:
+                        _embeddings_memo.clear()
+                        _embeddings_memo[fingerprint] = embeddings
                     return embeddings
             logger.info("SCF database changed since the embeddings were cached.")
         except Exception as e:  # any unreadable cache is rebuilt, never fatal
@@ -391,8 +407,9 @@ def _build_or_load_embeddings(scf_data: list[dict]) -> np.ndarray:
         _write_embeddings_cache(embeddings, fingerprint)
     except OSError as e:  # the embeddings are in memory; only the cache is lost
         logger.warning("Could not write the embeddings cache: %s", e)
-    _embeddings_memo.clear()
-    _embeddings_memo[fingerprint] = embeddings
+    with _embeddings_memo_lock:
+        _embeddings_memo.clear()
+        _embeddings_memo[fingerprint] = embeddings
     return embeddings
 
 
@@ -483,16 +500,22 @@ def _validate_mapping_result(
         if cid in seen:
             continue
         seen.add(cid)
-        record = allowed[cid]
         m.control_id = cid
+        valid_mappings.append(m)
+
+    if top_k is not None:
+        result.capped_control_ids = [m.control_id for m in valid_mappings[top_k:]]
+        valid_mappings = valid_mappings[:top_k]
+
+    for m in valid_mappings:
+        cid = m.control_id
+        record = allowed[cid]
         m.domain = record.get("domain", "")
         m.description = record.get("description", "")
         m.regulations = record.get("regulations", {})
-        m.relationship = _normalize_relationship(
-            getattr(m, "relationship", "intersects")
-        )
-        m.source_quote = (getattr(m, "source_quote", "") or "").strip()
-        m.control_quote = (getattr(m, "control_quote", "") or "").strip()
+        m.relationship = _normalize_relationship(m.relationship)
+        m.source_quote = m.source_quote.strip()
+        m.control_quote = m.control_quote.strip()
         if (
             m.source_quote
             and source_text is not None
@@ -503,11 +526,7 @@ def _validate_mapping_result(
         if m.control_quote and not _quote_in(m.control_quote, m.description):
             unverified.append(f"{cid}:control")
             m.control_quote = ""
-        valid_mappings.append(m)
 
-    if top_k is not None:
-        result.capped_control_ids = [m.control_id for m in valid_mappings[top_k:]]
-        valid_mappings = valid_mappings[:top_k]
     result.mappings = valid_mappings
     result.rejected_control_ids = rejected
     result.unverified_quotes = unverified
@@ -578,7 +597,9 @@ class InputTooLongError(ValueError):
     """The input is longer than MAX_INPUT_CHARS."""
 
 
-_UNTRUSTED_TAG = re.compile(r"<\s*/?\s*untrusted_input\s*>", re.IGNORECASE)
+_UNTRUSTED_TAG = re.compile(
+    r"<[ \t]*/?[ \t]*untrusted_input\b[^<>\n]{0,200}>?", re.IGNORECASE
+)
 
 
 def _untrusted(text: str) -> str:
@@ -594,7 +615,9 @@ def _untrusted(text: str) -> str:
             f"The input has {len(text):,} characters; the limit is {MAX_INPUT_CHARS:,}. "
             "Split it and map the parts separately."
         )
-    return f"<untrusted_input>\n{_UNTRUSTED_TAG.sub('', text)}\n</untrusted_input>"
+    while (cleaned := _UNTRUSTED_TAG.sub("", text)) != text:
+        text = cleaned
+    return f"<untrusted_input>\n{text}\n</untrusted_input>"
 
 
 def map_text_to_scf(input_text: str, top_k: int = 3) -> MappingResult | None:
@@ -660,9 +683,9 @@ def map_text_to_scf(input_text: str, top_k: int = 3) -> MappingResult | None:
             MappedControl(
                 control_id=m.control_id,
                 confidence=m.confidence,
-                relationship=m.relationship,
-                source_quote=m.source_quote,
-                control_quote=m.control_quote,
+                relationship=m.relationship or "intersects",
+                source_quote=m.source_quote or "",
+                control_quote=m.control_quote or "",
                 justification=m.justification,
             )
             for m in llm_result.mappings

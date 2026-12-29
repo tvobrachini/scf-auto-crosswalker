@@ -11,11 +11,14 @@ from demo import DEMO_CATALOG_TITLE, DEMO_NOTICE, demo_mode_enabled
 DEMO_COLUMN = "Demo Notice"
 
 # Spreadsheet apps treat a cell starting with one of these as a formula.
-_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+_FORMULA_CHARS = ("=", "+", "-", "@")
+_FORMULA_PREFIXES = (*_FORMULA_CHARS, "\t", "\r", "\n")
 
 
 def _neutralize(value: object) -> object:
-    if isinstance(value, str) and value.startswith(_FORMULA_PREFIXES):
+    if isinstance(value, str) and (
+        value.startswith(_FORMULA_PREFIXES) or value.lstrip().startswith(_FORMULA_CHARS)
+    ):
         return "'" + value
     return value
 
@@ -105,12 +108,22 @@ def oscal_mapping_collection(
         for m in r.mappings:
             key = (source_ref, m.control_id)
             current = groups[kind].get(key)
-            if current is None or m.confidence > current["confidence"]:
+            is_positive = m.relationship != "no_relationship"
+            cur_positive = (
+                current is not None and current["relationship"] != "no_relationship"
+            )
+            if (
+                current is None
+                or (is_positive and not cur_positive)
+                or (
+                    is_positive == cur_positive and m.confidence > current["confidence"]
+                )
+            ):
                 groups[kind][key] = {
                     "confidence": m.confidence,
-                    "relationship": getattr(m, "relationship", "intersects"),
-                    "source_quote": getattr(m, "source_quote", ""),
-                    "control_quote": getattr(m, "control_quote", ""),
+                    "relationship": m.relationship,
+                    "source_quote": m.source_quote,
+                    "control_quote": m.control_quote,
                     "justification": m.justification,
                     "label": r.input.label,
                 }

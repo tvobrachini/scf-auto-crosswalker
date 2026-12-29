@@ -121,7 +121,13 @@ def test_download_scf_no_xlsx_asset(mock_get, tmp_path, monkeypatch):
 # --- download_scf: success, force and partial downloads ---
 
 
-def _release_response(mock_get, body_chunks, fail_midway=False):
+def _release_response(
+    mock_get,
+    body_chunks,
+    fail_midway=False,
+    download_url="https://github.com/securecontrolsframework/securecontrolsframework/releases/download/v2025.4/scf.xlsx",
+    headers=None,
+):
     """Configure requests.get: first call returns release JSON, second the file."""
     from unittest.mock import MagicMock
 
@@ -129,8 +135,11 @@ def _release_response(mock_get, body_chunks, fail_midway=False):
     api.raise_for_status.return_value = None
     api.json.return_value = {
         "assets": [
-            {"name": "notes.txt", "browser_download_url": "http://x/notes"},
-            {"name": "scf.xlsx", "browser_download_url": "http://x/scf.xlsx"},
+            {
+                "name": "notes.txt",
+                "browser_download_url": "https://github.com/securecontrolsframework/securecontrolsframework/releases/download/v2025.4/notes.txt",
+            },
+            {"name": "scf.xlsx", "browser_download_url": download_url},
         ]
     }
 
@@ -141,7 +150,9 @@ def _release_response(mock_get, body_chunks, fail_midway=False):
             yield c
 
     download = MagicMock()
+    download.__enter__.return_value = download
     download.raise_for_status.return_value = None
+    download.headers = headers or {}
     download.iter_content.side_effect = chunks
     mock_get.side_effect = [api, download]
 
@@ -151,13 +162,14 @@ def test_download_scf_writes_file(mock_get, tmp_path, monkeypatch):
     import fetch_scf as fetch_scf_module
 
     target = tmp_path / "scf_raw.xlsx"
+    expected_url = "https://github.com/securecontrolsframework/securecontrolsframework/releases/download/v2025.4/scf.xlsx"
     monkeypatch.setattr(fetch_scf_module, "RAW_SCF_FILE", str(target))
-    _release_response(mock_get, [b"abc", b"def"])
+    _release_response(mock_get, [b"abc", b"def"], download_url=expected_url)
 
     assert fetch_scf_module.download_scf() is True
     assert target.read_bytes() == b"abcdef"
-    assert mock_get.call_args_list[1].args[0] == "http://x/scf.xlsx"
-    assert not (tmp_path / "scf_raw.xlsx.part").exists()
+    assert mock_get.call_args_list[1].args[0] == expected_url
+    assert list(tmp_path.glob("*.part")) == []
 
 
 @patch("fetch_scf.requests.get")
@@ -185,7 +197,73 @@ def test_download_scf_interrupted_keeps_previous_file(mock_get, tmp_path, monkey
 
     assert fetch_scf_module.download_scf(force=True) is False
     assert target.read_bytes() == b"old"
-    assert not (tmp_path / "scf_raw.xlsx.part").exists()
+    assert list(tmp_path.glob("*.part")) == []
+
+
+@patch("fetch_scf.requests.get")
+def test_download_scf_rejects_disallowed_redirect(mock_get, tmp_path, monkeypatch):
+    from unittest.mock import MagicMock
+    import fetch_scf as fetch_scf_module
+
+    target = tmp_path / "scf_raw.xlsx"
+    monkeypatch.setattr(fetch_scf_module, "RAW_SCF_FILE", str(target))
+
+    api = MagicMock()
+    api.raise_for_status.return_value = None
+    api.json.return_value = {
+        "assets": [
+            {
+                "name": "scf.xlsx",
+                "browser_download_url": "https://github.com/org/repo/releases/download/v1/scf.xlsx",
+            }
+        ]
+    }
+    redir = MagicMock()
+    redir.status_code = 302
+    redir.headers = {"Location": "http://evil.example.com/scf.xlsx"}
+    mock_get.side_effect = [api, redir]
+
+    assert fetch_scf_module.download_scf() is False
+    assert not target.exists()
+    redir.close.assert_called_once()
+
+
+@patch("fetch_scf.requests.get")
+def test_download_scf_follows_allowed_redirect(mock_get, tmp_path, monkeypatch):
+    from unittest.mock import MagicMock
+    import fetch_scf as fetch_scf_module
+
+    target = tmp_path / "scf_raw.xlsx"
+    monkeypatch.setattr(fetch_scf_module, "RAW_SCF_FILE", str(target))
+
+    api = MagicMock()
+    api.raise_for_status.return_value = None
+    api.json.return_value = {
+        "assets": [
+            {
+                "name": "scf.xlsx",
+                "browser_download_url": "https://github.com/org/repo/releases/download/v1/scf.xlsx",
+            }
+        ]
+    }
+    redir = MagicMock()
+    redir.status_code = 302
+    redir.headers = {"Location": "https://objects.githubusercontent.com/scf.xlsx"}
+    final = MagicMock()
+    final.status_code = 200
+    final.headers = {}
+    final.__enter__.return_value = final
+    final.raise_for_status.return_value = None
+    final.iter_content.return_value = iter([b"ok"])
+    mock_get.side_effect = [api, redir, final]
+
+    assert fetch_scf_module.download_scf() is True
+    assert target.read_bytes() == b"ok"
+    redir.close.assert_called_once()
+    assert (
+        mock_get.call_args_list[2].args[0]
+        == "https://objects.githubusercontent.com/scf.xlsx"
+    )
 
 
 # --- parse_scf on a small synthetic workbook ---
@@ -364,3 +442,133 @@ def test_parse_scf_matches_framework_columns_regardless_of_spacing(
         "PCI DSS v4.0": "4.2.1",
         "ISO 27001 v2022": "8.24",
     }
+
+
+# --- CF-07 & CF-11 regression tests ---
+
+
+def test_atomic_write_creates_parent_dir_and_cleans_up_on_error(tmp_path):
+    import fetch_scf as fetch_scf_module
+
+    target = tmp_path / "nested" / "out.txt"
+    with fetch_scf_module._atomic_write(str(target), mode="w", encoding="utf-8") as f:
+        f.write("original")
+    assert target.read_text(encoding="utf-8") == "original"
+
+    with pytest.raises(RuntimeError):
+        with fetch_scf_module._atomic_write(
+            str(target), mode="w", encoding="utf-8"
+        ) as f:
+            f.write("partial")
+            raise RuntimeError("boom")
+
+    assert target.read_text(encoding="utf-8") == "original"
+    assert not list((tmp_path / "nested").glob("*.part"))
+
+
+def test_write_meta_atomic_creates_parent_dir(tmp_path, monkeypatch):
+    import json
+    import fetch_scf as fetch_scf_module
+
+    meta = tmp_path / "meta_dir" / "scf_meta.json"
+    monkeypatch.setattr(fetch_scf_module, "META_JSON_FILE", str(meta))
+    fetch_scf_module._write_meta({"release": "SCF 2025.4", "skipped": 0})
+    assert json.loads(meta.read_text(encoding="utf-8"))["release"] == "SCF 2025.4"
+    assert not list((tmp_path / "meta_dir").glob("*.part"))
+
+
+@pytest.mark.parametrize(
+    "bad_url",
+    [
+        "http://github.com/org/repo/releases/download/v1/scf.xlsx",
+        "https://evil.example.com/scf.xlsx",
+        "https://notgithub.com/scf.xlsx",
+        "https://github.com.evil.com/scf.xlsx",
+        "https://evilgithubusercontent.com/scf.xlsx",
+        "https://user@github.com/org/repo/releases/download/v1/scf.xlsx",
+    ],
+)
+@patch("fetch_scf.requests.get")
+def test_download_scf_rejects_untrusted_urls(mock_get, tmp_path, monkeypatch, bad_url):
+    import fetch_scf as fetch_scf_module
+
+    target = tmp_path / "scf_raw.xlsx"
+    monkeypatch.setattr(fetch_scf_module, "RAW_SCF_FILE", str(target))
+    _release_response(mock_get, [b"evil"], download_url=bad_url)
+
+    assert fetch_scf_module.download_scf() is False
+    assert mock_get.call_count == 1
+    assert not target.exists()
+
+
+@patch("fetch_scf.requests.get")
+def test_download_scf_allows_githubusercontent_host(mock_get, tmp_path, monkeypatch):
+    import fetch_scf as fetch_scf_module
+
+    target = tmp_path / "scf_raw.xlsx"
+    cdn_url = (
+        "https://objects.githubusercontent.com/github-production-release-asset/scf.xlsx"
+    )
+    monkeypatch.setattr(fetch_scf_module, "RAW_SCF_FILE", str(target))
+    _release_response(mock_get, [b"xlsxdata"], download_url=cdn_url)
+
+    assert fetch_scf_module.download_scf() is True
+    assert target.read_bytes() == b"xlsxdata"
+
+
+@patch("fetch_scf.requests.get")
+def test_download_scf_rejects_oversized_stream(mock_get, tmp_path, monkeypatch):
+    import fetch_scf as fetch_scf_module
+
+    target = tmp_path / "scf_raw.xlsx"
+    target.write_bytes(b"old")
+    monkeypatch.setattr(fetch_scf_module, "RAW_SCF_FILE", str(target))
+    monkeypatch.setattr(fetch_scf_module, "MAX_SCF_BYTES", 10)
+    _release_response(mock_get, [b"123456", b"78901"])
+
+    assert fetch_scf_module.download_scf(force=True) is False
+    assert target.read_bytes() == b"old"
+    assert not list(tmp_path.glob("*.part"))
+
+
+@patch("fetch_scf.requests.get")
+def test_download_scf_rejects_oversized_content_length(mock_get, tmp_path, monkeypatch):
+    import fetch_scf as fetch_scf_module
+
+    target = tmp_path / "scf_raw.xlsx"
+    monkeypatch.setattr(fetch_scf_module, "RAW_SCF_FILE", str(target))
+    monkeypatch.setattr(fetch_scf_module, "MAX_SCF_BYTES", 10)
+    _release_response(mock_get, [b"small"], headers={"Content-Length": "100"})
+
+    assert fetch_scf_module.download_scf() is False
+    assert not target.exists()
+
+
+def test_parse_scf_handles_infinite_weight(tmp_path, monkeypatch):
+    rows = [
+        [
+            "Governance",
+            "GOV-01",
+            "Run a program.",
+            float("inf"),
+            None,
+            None,
+            None,
+            None,
+            None,
+        ]
+    ]
+    ok, records = _parse(tmp_path, monkeypatch, rows)
+    assert ok is True
+    assert records[0]["weight"] == 1
+
+
+def test_read_scf_skipped_rejects_boolean(tmp_path):
+    import json
+    import fetch_scf as fetch_scf_module
+
+    meta = tmp_path / "scf_meta.json"
+    meta.write_text(json.dumps({"skipped": True}), encoding="utf-8")
+    assert fetch_scf_module.read_scf_skipped(str(meta)) == 0
+    meta.write_text(json.dumps({"skipped": False}), encoding="utf-8")
+    assert fetch_scf_module.read_scf_skipped(str(meta)) == 0

@@ -1,5 +1,6 @@
 """Compare an existing control list with the SCF controls mapped to a framework."""
 
+import math
 import re
 from dataclasses import dataclass, field
 
@@ -27,7 +28,9 @@ _LIST_ITEM = re.compile(r"(?:\([a-z0-9]{1,3}\))+$", re.IGNORECASE)
 # status column: anything mentioning implemented/in place/active/yes, unless
 # it is negated ("not implemented") or partial/planned.
 _POSITIVE = re.compile(r"\b(implemented|in place|active|operating|effective|yes)\b")
-_NEGATIVE = re.compile(r"\b(not|no|partial(ly)?|planned|pending|in progress)\b")
+_NEGATIVE = re.compile(
+    r"\b(not|no(?!\s+(?:exceptions?|issues?|findings?)(?:\s+(?:noted|found|identified)\b|\s*[,.;:)\]]|\s*$))|partial(ly)?|planned|pending|in progress)\b"
+)
 
 
 @dataclass
@@ -58,6 +61,11 @@ class GapReport:
 
 def split_refs(cell: object) -> list[str]:
     """The individual references in one cell, in order, without blanks."""
+    if cell is None or (isinstance(cell, float) and math.isnan(cell)):
+        return []
+    na = pd.isna(cell)
+    if isinstance(na, bool) and na:
+        return []
     return [part.strip() for part in _MULTI.split(str(cell)) if part.strip()]
 
 
@@ -148,9 +156,9 @@ def _words(name: object) -> list[str]:
     return re.findall(r"[a-z0-9]+", str(name).lower())
 
 
-def detect_id_column(df: pd.DataFrame, known_ids: set[str] | None = None) -> str:
+def detect_id_column(df: pd.DataFrame, known_ids: set[str] | None = None) -> str | None:
     """
-    The column most likely to hold control IDs.
+    The column most likely to hold control IDs, or None when df has no columns.
 
     With `known_ids`, the column whose IDs are most often known wins, so a
     list with its own numbering and an "SCF Mapping" column picks the mapping.
@@ -159,6 +167,8 @@ def detect_id_column(df: pd.DataFrame, known_ids: set[str] | None = None) -> str
     containing the words "control" and "id" (whole words, so "Control
     Provider" does not count), else the first column.
     """
+    if df.columns.empty:
+        return None
     if known_ids:
         known = {i.upper() for i in known_ids}
         # Rank by the share of a column's IDs that are known, then by count,
@@ -218,11 +228,17 @@ def analyze_gaps(
     effectively.
     """
     scf_ids = {c["control_id"].upper() for c in scf_data}
-    id_column = id_column or detect_id_column(existing, scf_ids)
+    resolved_id_column = id_column or detect_id_column(existing, scf_ids)
 
     def ids(frame: pd.DataFrame) -> set[str]:
+        if resolved_id_column is None:
+            return set()
         # A cell may list several IDs, e.g. a mapping column "IAC-06; CRY-03".
-        return {ref.upper() for v in frame[id_column].dropna() for ref in split_refs(v)}
+        return {
+            ref.upper()
+            for v in frame[resolved_id_column].dropna()
+            for ref in split_refs(v)
+        }
 
     all_ids = ids(existing)
     counted = existing
@@ -256,7 +272,7 @@ def analyze_gaps(
     return GapReport(
         framework_columns=list(columns),
         rows=rows,
-        id_column=str(id_column),
+        id_column=str(resolved_id_column or ""),
         unknown_ids=sorted(all_ids - scf_ids),
         excluded_by_status=sorted((all_ids & scf_ids) - existing_ids),
         requirements=requirement_coverage(scf_data, list(columns), existing_ids),

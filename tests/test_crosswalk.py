@@ -139,3 +139,120 @@ def test_capped_ids_are_carried_through():
 
     [r] = run_crosswalk([CrosswalkInput("A", "a")], Capped())
     assert r.capped == ["GOV-01"]
+
+
+def test_aggregate_skips_no_relationship():
+    inputs = [
+        CrosswalkInput("F1", "t1", "S3.1"),
+        CrosswalkInput("F2", "t2", "S3.2"),
+    ]
+    fake = FakeMapper(
+        {
+            "t1": [
+                MappedControl(
+                    control_id="GOV-01",
+                    domain="D",
+                    description="GOV-01 text",
+                    confidence=95,
+                    relationship="no_relationship",
+                    source_quote="unrelated",
+                    control_quote="gov",
+                    justification="not related",
+                ),
+                MappedControl(
+                    control_id="CRY-01",
+                    domain="D",
+                    description="CRY-01 text",
+                    confidence=80,
+                    relationship="subset",
+                    source_quote="s1",
+                    control_quote="c1",
+                    justification="related",
+                ),
+            ],
+            "t2": [
+                MappedControl(
+                    control_id="GOV-01",
+                    domain="D",
+                    description="GOV-01 text",
+                    confidence=50,
+                    relationship="intersects",
+                    source_quote="s2",
+                    control_quote="c2",
+                    justification="valid hit",
+                ),
+                MappedControl(
+                    control_id="NET-01",
+                    domain="D",
+                    description="NET-01 text",
+                    confidence=90,
+                    relationship="no_relationship",
+                    justification="not related",
+                ),
+            ],
+        }
+    )
+    rows = aggregate(run_crosswalk(inputs, fake), {})
+    by_id = {r["SCF Control ID"]: r for r in rows}
+
+    assert "NET-01" not in by_id
+    assert by_id["GOV-01"]["Findings"] == 1
+    assert by_id["GOV-01"]["Distinct Findings"] == 1
+    assert by_id["GOV-01"]["Priority Score"] == 0.5
+    assert by_id["GOV-01"]["Average Model Confidence (%)"] == 50
+    assert by_id["GOV-01"]["Source Controls"] == ["S3.2"]
+    assert by_id["GOV-01"]["Relationship"] == "intersects"
+
+    only_unrelated = FakeMapper(
+        {
+            "t1": [
+                MappedControl(
+                    control_id="GOV-01",
+                    confidence=99,
+                    relationship="no_relationship",
+                    justification="nope",
+                )
+            ]
+        }
+    )
+    assert aggregate(run_crosswalk([inputs[0]], only_unrelated), {}) == []
+
+
+def test_aggregate_tracks_best_hit_relationship_and_clauses():
+    inputs = [
+        CrosswalkInput("F1", "t1", "S3.1"),
+        CrosswalkInput("F2", "t2", "S3.2"),
+    ]
+    fake = FakeMapper(
+        {
+            "t1": [
+                MappedControl(
+                    control_id="CRY-01",
+                    domain="D",
+                    description="CRY-01 text",
+                    confidence=40,
+                    relationship="intersects",
+                    source_quote="weak source clause",
+                    control_quote="weak control clause",
+                    justification="weak match",
+                )
+            ],
+            "t2": [
+                MappedControl(
+                    control_id="CRY-01",
+                    domain="D",
+                    description="CRY-01 text",
+                    confidence=85,
+                    relationship="equal",
+                    source_quote="strong source clause",
+                    control_quote="strong control clause",
+                    justification="strong match",
+                )
+            ],
+        }
+    )
+    [row] = aggregate(run_crosswalk(inputs, fake), {})
+    assert row["Relationship"] == "equal"
+    assert row["Source Clause"] == "strong source clause"
+    assert row["Control Clause"] == "strong control clause"
+    assert row["Sample Model Justification"] == "strong match"

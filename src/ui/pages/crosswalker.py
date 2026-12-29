@@ -309,7 +309,7 @@ def render(labels: Labels, lab_data_dir: str) -> None:
             col_csv1, col_csv2, col_csv3 = st.columns([1, 2, 1])
             with col_csv2:
                 st.success(f"{len(details)} suggestions ready to export.")
-                if state["is_batch"]:
+                if state["is_batch"] and summary:
                     summary_df = pd.DataFrame(summary).drop(columns=["Regulations"])
                     summary_df["Source Controls"] = summary_df["Source Controls"].map(
                         ", ".join
@@ -321,6 +321,10 @@ def render(labels: Labels, lab_data_dir: str) -> None:
                         mime="text/csv",
                         type="primary",
                         width="stretch",
+                    )
+                elif state["is_batch"]:
+                    st.caption(
+                        "Ranked summary CSV is omitted because every batch suggestion was classified as no relationship."
                     )
                 st.download_button(
                     "📥 Download All Suggestions (CSV)",
