@@ -50,6 +50,12 @@ uv run python scripts/run_eval.py \
 
 The report is written to `eval/results.md`, the per-case ranks to `eval/per_case_retrieval.csv` and, with `--llm`, each case's suggested and rejected IDs to `eval/per_case_model.csv`. All three hold only IDs and numbers. `eval/gold.csv` and the control files hold AWS documentation text (CC BY-SA 4.0) and are not committed.
 
+Additional `scripts/run_eval.py` flags:
+
+- `--column <name>`: override automatic detection of the SCF crosswalk column for NIST SP 800-53 (`nist_800_53_column`).
+- `--limit <N>`: score only the first `N` cases from the built or loaded gold set.
+- `--allow-unverified-onnx`: allow `--onnx-model` to run when `model.onnx` does not match the pinned `MODEL_ONNX_SHA256` in `src/onnx_encoder.py`.
+
 ## Metrics
 
 | Stage | Metric | Meaning |
@@ -70,7 +76,7 @@ The report is written to `eval/results.md`, the per-case ranks to `eval/per_case
 
 ### Retrieval, 2026-09-27
 
-Only the retrieval step has been scored. The model step has not been run: there was no OpenRouter API key for this run, so there are no precision or model hit-rate figures yet.
+Only the retrieval step has been scored. The model step (`scripts/run_eval.py --llm`) has not been scored yet: `OPENROUTER_API_KEY` was unset for v0.2.0, so there are no precision or model hit-rate figures yet.
 
 **Inputs and provenance**
 
@@ -137,7 +143,7 @@ The generated report is [`results.md`](results.md); per-case ranks (control ID, 
 **What they do not show**
 
 - **Whether a suggestion is right.** The labels are transitive. A "miss" can be an SCF control that fits the finding but that SCF did not map to the same 800-53 requirement; 815 of the 1,591 SCF controls have no 800-53 entry at all and can never count as a hit. A "hit" can be a loose fit that happens to share a broad requirement.
-- **The model step.** No OpenRouter key was available, so the precision of the pipeline's suggestions is unmeasured.
+- **The model step.** `OPENROUTER_API_KEY` was unset for v0.2.0, so `run_eval.py --llm` has not run and the precision of the pipeline's suggestions is unmeasured.
 - **Today's Security Hub.** The control list and texts are the user guide as of March 2023. AWS has since added and renamed controls and changed mappings. The description is the guide's first paragraph, an approximation of the API's `Description` field.
 - **The exact production model** is no longer a gap: the PyTorch rerun below gives identical results.
 - **Other inputs.** The inputs are short Security Hub control titles and descriptions, not live findings, policy text or scope documents.

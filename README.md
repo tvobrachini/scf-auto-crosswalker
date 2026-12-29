@@ -48,22 +48,22 @@ What the demo does **not** show: how good the real suggestions are. The catalog 
 
 ## What it looks like
 
-All screenshots below are from a `DEMO_MODE=1` run: the catalog is synthetic (not SCF content) and the suggestions come from the canned stand-in, not a language model. The DEMO MODE badge is visible in the sidebar of every screen. Regenerate them with [`scripts/capture_screenshots.mjs`](scripts/capture_screenshots.mjs).
+All four demo screenshots below are from a `DEMO_MODE=1` run (captured from the companion PR #56/#57 stack): the catalog is synthetic (not SCF content) and the suggestions come from the canned stand-in, not a language model. The DEMO MODE badge is visible in the sidebar of every screen. Regenerate them with [`scripts/capture_screenshots.mjs`](scripts/capture_screenshots.mjs).
 
 <table>
 <tr>
 <td width="50%">
 
-![Crosswalker, single input: suggested controls for the endpoint policy, and the warning that AC-2 was dropped](docs/screenshots/crosswalker-single-suggestions-and-rejected-id.png)
+![Crosswalker, single input: suggested controls with NIST IR 8477 relationships and verified clauses for the endpoint policy, and the warning that AC-2 was dropped](docs/screenshots/crosswalker-single-suggestions-and-rejected-id.png)
 
-Crosswalker on the lab endpoint policy: the suggestions, with control text and crosswalk references taken from the catalog, and the warning that the planted `AC-2` was not a candidate and was dropped.
+Crosswalker on `sample_endpoint_policy.txt`: suggested controls with control text and crosswalk references from the demo catalog, `NIST IR 8477 Relationship` classifications (`Subset`, `Intersects`), verified `Source Clause` and `Control Clause` excerpts, and the warning that the planted `AC-2` was not a candidate and was dropped.
 
 </td>
 <td width="50%">
 
 ![Crosswalker, batch: the Security Hub lab export ranked by Priority Score, with CSV and OSCAL export buttons](docs/screenshots/crosswalker-batch-ranked-summary-and-exports.png)
 
-Crosswalker in batch mode on the lab Security Hub export: controls ranked by Priority Score, with the ranked-summary CSV, all-suggestions CSV and OSCAL mapping exports.
+Crosswalker in batch mode on `aws_securityhub_finding.json`: controls ranked by Priority Score, with the draft-suggestions notice and the ranked-summary CSV, all-suggestions CSV, and OSCAL mapping JSON export buttons.
 
 </td>
 </tr>
@@ -72,20 +72,20 @@ Crosswalker in batch mode on the lab Security Hub export: controls ranked by Pri
 
 ![Gap Analyzer: the demo control list against the SOC 2 column, with metrics and warnings](docs/screenshots/gap-analyzer-metrics.png)
 
-Gap Analyzer on `demo_existing_controls.csv` against the SOC 2 column: an ID that is not a catalog ID, two IDs not counted because of their status, then coverage per SOC 2 criterion (7 of 14 have a listed control) and per catalog control, with the per-criterion table.
+Gap Analyzer on `demo_existing_controls.csv` against `AICPA SOC 2 (2017)`: an ID that is not a demo catalog ID (`SEC-99`), two IDs not counted because of their status (`DBCR-01`, `DIAM-02`), coverage per requirement (7 of 14 have a listed control) and per demo catalog control (7 of 18 mapped controls listed), and the per-requirement table.
 
 </td>
 <td width="50%">
 
-![Audit Scope Analyzer: suggested domains and controls for the lab scope, the rejected ID and the reasoning](docs/screenshots/scope-analyzer-result.png)
+![Audit Scope Analyzer: suggested domains and controls for the lab scope, the rejected ID and the control questions](docs/screenshots/scope-analyzer-result.png)
 
-Audit Scope Analyzer on the lab scope: suggested domains and controls to test, the rejected `AC-2`, and the canned reasoning, which says it is demo output.
+Audit Scope Analyzer on `sample_audit_scope.txt`: suggested domains and controls to test (with control questions and Evidence Request List references) and the rejected `AC-2` warning.
 
 </td>
 </tr>
 </table>
 
-**And on real data.** The Gap Analyzer needs no language model, so it can run against the real SCF release without an OpenRouter key. This is SCF 2026.3 (1,591 controls, from the official SCF repository) against the SOC 2 column, for `lab_data/sample_controls_with_scf_mapping.csv`, a control list with its own numbering and a column mapping each control to SCF IDs:
+**And on real data.** The Gap Analyzer needs no language model, so it can run against the real SCF release without an OpenRouter key. The screenshot below was left unchanged from the initial SCF 2026.3 capture because `data/` is not checked into the repository. It shows SCF 2026.3 (1,591 controls, from the official SCF repository) against the SOC 2 column, for `lab_data/sample_controls_with_scf_mapping.csv`, a control list with its own numbering and a column mapping each control to SCF IDs:
 
 ![Gap Analyzer on the real SCF 2026.3 release: 8 of 61 SOC 2 criteria have a listed control; 6 of 407 mapped SCF controls are listed](docs/screenshots/gap-analyzer-real-scf-2026-3.png)
 
@@ -99,7 +99,7 @@ SCF cites 61 SOC 2 criteria across all five categories (33 of them in Security, 
 
 | Tool | Input | Language model? | Output |
 |---|---|---|---|
-| 🔍 **SCF Auto-Crosswalker** | Policy text, a PDF/TXT document, or a Security Hub JSON export (one finding or a batch) | Yes | Up to 3 SCF controls per input, with the model's justification and self-reported confidence, and the frameworks SCF maps each control to. Batches (up to 50 distinct findings) are merged per control and ranked. CSV and OSCAL mapping export. |
+| 🔍 **SCF Auto-Crosswalker** | Policy text, a PDF/TXT document, or a Security Hub JSON export (one finding or a batch) | Yes | Up to 3 SCF controls per input, with a NIST IR 8477 relationship, verified source and control clauses, model justification, self-reported confidence, and the frameworks SCF maps each control to. Batches (up to 50 distinct findings) are merged per control and ranked. CSV and OSCAL mapping export. |
 | 🎯 **Audit Scope Analyzer** | An audit scope narrative (paste, TXT or PDF) | Yes | Suggested SCF domains and up to 10 SCF controls to test, with each control's SCF question and Evidence Request List reference. CSV export. |
 | 📉 **Compliance Gap Analyzer** | A CSV of your controls, with SCF IDs or a column mapping them to SCF IDs, and a framework | No | Each framework requirement SCF maps controls to, with or without a listed control, and every mapped SCF control marked *Listed* or *Not listed* (optionally counting only rows with an in-place status). CSV export. |
 
@@ -147,20 +147,23 @@ graph TD
     G --> H[Streamlit UI, CSV and OSCAL export, for human review]
 ```
 
-1. **SCF data.** `src/fetch_scf.py` downloads the latest SCF workbook from the official GitHub releases and parses the main sheet into `data/scf_parsed.json`. Both files are written atomically (temp file, then rename), and the release name is recorded for exports.
-   - Each record is checked with a Pydantic schema: the ID format must be `ABC-01` or `ABC-01.1`. Weights outside 1–10 are clamped rather than dropping the control.
+1. **SCF data.** `src/fetch_scf.py` downloads the latest SCF workbook from the official GitHub releases and parses the main sheet into `data/scf_parsed.json`. Both files are written atomically (temp file, then rename), and `data/scf_meta.json` records the release name, control count, and `skipped` row count.
+   - Each record is checked with a Pydantic schema: the ID format must be `ABC-01` or `ABC-01.1`. Weights outside 1 to 10 are clamped rather than dropping the control.
+   - Rows that fail validation are counted in `skipped` in `data/scf_meta.json`; when `skipped` is nonzero, the sidebar (`src/ui/components/sidebar.py`) warns that gap analysis may report gaps that are not real.
    - The parse keeps SCF's crosswalk columns for SOC 2, ISO 27001, NIST CSF, NIST SP 800-53, GDPR, CCPA, HIPAA and PCI DSS, matching column names regardless of spacing and line breaks.
    - A parse that keeps no valid records leaves the existing database in place.
 2. **Retrieval.** Each control is embedded once. The cache stores a fingerprint of the control texts, so an SCF update rebuilds it automatically; it is written atomically, and a cache that cannot be read is rebuilt rather than failing.
    - The input is embedded in 150-word chunks and each control keeps its best chunk score. Long documents are therefore not cut off at the model's 256-token window.
    - Security Hub findings are first reduced to their title, description, remediation, resource types, severity and compliance status. Otherwise ARNs and timestamps would fill that window.
 3. **One model call.** The candidates go to OpenRouter (`meta-llama/llama-3.1-8b-instruct` by default) through LangChain structured output.
-   - The model returns only control IDs, a confidence score and a one-sentence justification. A fractional confidence (0.85) is read as a percentage.
-   - The prompt tells it that the input is data to analyze, not instructions to follow.
-4. **Validation and enrichment.** IDs are normalized (`" cry-01 "` → `CRY-01`). IDs that were not among the candidates, and duplicates, are dropped, and the dropped IDs are shown in the UI. At most top k are kept (3 per input; 10 for a scope). Scope domain names must be SCF domain names. Confidence is clamped to 0–100. Domain, description and crosswalk references are then copied from the database, so no control text on screen is written by the model. Model text that is shown (justifications, reasoning) is Markdown-escaped, and CSV cells that would start a spreadsheet formula are neutralized.
+   - For Crosswalker, `_LLMMappedControl` (`src/mapper.py`) asks for control IDs, a NIST IR 8477 set-theory relationship (`equal`, `subset`, `superset`, `intersects`, or `no_relationship`), a confidence score (a fractional value like `0.85` is read as a percentage), `source_quote` and `control_quote` verbatim excerpts, and a 1 to 2 sentence justification noting residual gaps.
+   - `_untrusted` (`src/mapper.py`) refuses inputs longer than `MAX_INPUT_CHARS = 60_000` (`InputTooLongError`), strips any `<untrusted_input>` or `</untrusted_input>` tags (`_UNTRUSTED_TAG`), and wraps the text in `<untrusted_input>` delimiters. Both system prompts instruct the model to treat everything inside `<untrusted_input>` tags as data to analyze, not instructions to follow.
+4. **Validation and enrichment.** IDs are normalized (`" cry-01 "` to `CRY-01`). IDs that were not among the candidates, and duplicates, are dropped, and the dropped IDs are shown in the UI. At most top k are kept (3 per input; 10 for a scope). Scope domain names must be SCF domain names. Confidence is clamped to 0 to 100.
+   - `_validate_mapping_result` (`_quote_in` in `src/mapper.py`) checks `source_quote` against the input text and `control_quote` against the SCF control's description as whitespace- and case-insensitive substrings. Unverified quotes are blanked, listed in `unverified_quotes`, and surfaced in a UI warning (`render_unverified_quotes` in `src/ui/common.py`).
+   - Domain, description and crosswalk references are copied from the database, so no control text on screen is written by the model. Model text that is shown (justifications, reasoning) is Markdown-escaped, and CSV cells starting with `=`, `+`, `-`, `@`, `\t`, or `\r` are prefixed with an apostrophe (`_FORMULA_PREFIXES` in `src/exports.py`).
 5. **Retries.** OpenRouter rate limits, timeouts, connection errors and 5xx responses are retried with exponential backoff, at most 3 attempts per input (the OpenRouter client's own retries are turned off). Authentication and bad-request errors fail at once, and a failure on one finding does not stop a batch.
-6. **Batches.** Identical findings (one control failing on many resources) are sent to the model once. Batch results are ranked by Priority Score = SCF relative weight × sum of model confidences / 100 over *distinct* findings. Each hit counts in proportion to the model's confidence (a 10% hit adds a tenth of a 100% hit), and a control failing on many resources counts once. Results stay on screen when you download an export, and are hidden as soon as the inputs change, so an export always matches the input on screen.
-7. **OSCAL export.** Results can be downloaded as an OSCAL 1.2 `mapping-collection` with status `draft`. Security Hub control IDs (e.g. `CloudFront.3`) become `control` sources; pasted text and documents become `statement` sources; SCF controls are the targets. Source and target resources reference back-matter entries that link to the published SCF and Security Hub documents (neither is an OSCAL catalog). Every map is recorded as `intersects-with`, the weakest positive relationship in NIST IR 8477, because the tool does not establish subset, superset or equality. The test suite parses the export with compliance-trestle's OSCAL models.
+6. **Batches and input precedence.** Identical findings (one control failing on many resources) are sent to the model once. Batch results are ranked by Priority Score = SCF relative weight × sum of model confidences / 100 over *distinct* findings. Each hit counts in proportion to the model's confidence (a 10% hit adds a tenth of a 100% hit), and a control failing on many resources counts once. Results stay on screen when you download an export, and are hidden as soon as the inputs change, so an export always matches the input on screen. In Crosswalker (`src/ui/pages/crosswalker.py`), if more than one input source (upload, lab sample, pasted text) is set, a warning names which input is used and which are ignored; companion PRs #56/#57 extend input-precedence warnings to Scope Analyzer and Gap Analyzer.
+7. **OSCAL export.** Results can be downloaded as an OSCAL 1.2 `mapping-collection` with status `draft`. Security Hub control IDs (for example `CloudFront.3`) become `control` sources; pasted text and documents become `statement` sources; SCF controls are the targets. Source and target resources reference back-matter entries that link to the published SCF and Security Hub documents (neither is an OSCAL catalog). `src/exports.py` maps each suggestion's NIST IR 8477 relationship through `NIST_RELATIONSHIP_TO_OSCAL` to `equal`, `subset-of`, `superset-of`, `intersects-with`, or `no-relationship`, records verified `Source clause` and `Control clause` quotes in `remarks`, and keeps `status: draft` so a person must review every map. The test suite parses the export with compliance-trestle's OSCAL models.
 
 The Gap Analyzer (`src/gap_analysis.py`) is deterministic, so the same input always gives the same answer.
 - It lists the SCF controls that have an entry in the chosen crosswalk column, and checks whether each control ID appears in your CSV.
@@ -177,11 +180,11 @@ The Gap Analyzer (`src/gap_analysis.py`) is deterministic, so the same input alw
 
 | Libraries and data provide | This project adds |
 |---|---|
-| **SCF:** the control catalog and its crosswalk to other frameworks | Download and parse with atomic writes and forced refresh; a workbook parser that finds the sheet and columns by name; per-record schema validation; refusing to overwrite the database with an empty parse |
+| **SCF:** the control catalog and its crosswalk to other frameworks | Download and parse with atomic writes and forced refresh; a workbook parser that finds the sheet and columns by name; per-record schema validation; recording `skipped` row counts in `data/scf_meta.json` with a sidebar warning when rows are dropped; refusing to overwrite the database with an empty parse |
 | **sentence-transformers:** the embedding model | Retrieval over the SCF with a fingerprinted on-disk cache; chunked query embedding for long inputs; Security Hub (ASFF) field extraction before embedding |
-| **LangChain + OpenRouter:** prompt templates, the chat model and structured output | Model-facing schemas that ask only for decisions; validation of every returned ID against the candidates; enrichment from the database; rejected-ID reporting; a single retry layer limited to transient errors |
-| **Streamlit:** the UI framework | Three tools with deduplicated, confidence-weighted batch ranking, results tied to the inputs that produced them, escaped model output, lab-data pickers, a data-egress notice, and the deterministic gap analysis |
-| **OSCAL, compliance-trestle:** the mapping model and its Python models | An OSCAL mapping-collection export with honest provenance (`automation`, `draft`, `intersects-with`), validated in tests with trestle; formula-safe CSV exports |
+| **LangChain + OpenRouter:** prompt templates, the chat model and structured output | Model-facing schemas that ask for NIST IR 8477 relationships, dual-clause verbatim quotes, confidence, and justification; `<untrusted_input>` delimiting with tag stripping and `MAX_INPUT_CHARS = 60_000`; validation of every returned ID against the candidates and quotes against the source and SCF texts; enrichment from the database; rejected-ID and unverified-quote reporting; a single retry layer limited to transient errors |
+| **Streamlit:** the UI framework | Three tools with deduplicated, confidence-weighted batch ranking, results tied to the inputs that produced them, Crosswalker input-precedence warnings (extended to Scope and Gap Analyzer in companion PRs #56/#57), escaped model output, lab-data pickers, a data-egress notice, and the deterministic gap analysis |
+| **OSCAL, compliance-trestle:** the mapping model and its Python models | An OSCAL mapping-collection export with `NIST_RELATIONSHIP_TO_OSCAL` relationship mapping (`equal`, `subset-of`, `superset-of`, `intersects-with`, `no-relationship`), verified quote remarks, and `status: draft`, validated in tests with trestle; formula-safe CSV exports |
 | **AWS and SCF published mappings:** Security Hub → NIST SP 800-53 and SCF → NIST SP 800-53 | An evaluation harness that builds a gold set from the two and scores retrieval and the model step |
 | **pytest, Streamlit AppTest:** test runners | An offline suite with a fake chat model and a fake embedding model, CI on three Python versions, a hardened container and pinned supply chain |
 
@@ -191,7 +194,7 @@ The Gap Analyzer (`src/gap_analysis.py`) is deterministic, so the same input alw
 
 - **Data sent to OpenRouter.** The Crosswalker and the Scope Analyzer send the submitted text to OpenRouter's API, and the UI says so next to the submit button. For Security Hub findings, only the extracted fields (title, description, remediation, resource types, severity, compliance status) are sent; other text and JSON is sent as submitted. The Gap Analyzer sends nothing. In `DEMO_MODE` nothing is sent anywhere.
 - **Local only.** The app has no login. Compose publishes it on `127.0.0.1` only, and the container runs as a non-root user.
-- **Model output is untrusted.** Validation guarantees that a control exists, was among the candidates, and that its text is SCF's. It does not guarantee that the control fits the input. That judgment stays with the reviewer. Model text is Markdown-escaped before display, so a prompt-injected document cannot make the page load an external image or link, and exported CSV cells cannot start a spreadsheet formula.
+- **Model output is untrusted.** Validation guarantees that a control exists, was among the candidates, and that its text is SCF's. It does not guarantee that the control fits the input. That judgment stays with the reviewer. Inputs over `MAX_INPUT_CHARS = 60_000` are refused, `<untrusted_input>` tags inside user text are stripped before wrapping the input in `<untrusted_input>` delimiters, and unverified quotes are blanked and flagged in the UI. Model text is Markdown-escaped before display, so a prompt-injected document cannot make the page load an external image or link, and exported CSV cells starting with `=`, `+`, `-`, `@`, `\t`, or `\r` are prefixed with an apostrophe.
 - **Supply chain.**
   - CI runs Bandit, `pip-audit` on the locked environment, and GitHub dependency review. Pre-commit runs detect-secrets.
   - Dependabot tracks Python packages, GitHub Actions and the Docker base image.
@@ -226,14 +229,19 @@ uv run pre-commit run --all-files         # ruff, ruff-format, bandit, detect-se
 
 The suite needs no network access and no API keys. A bag-of-words encoder stands in for the embedding model, and a fake chat model stands in for OpenRouter.
 
+On this branch (`main` + PR #55): 15 test files, 208 tests passing (92.52% coverage). Companion PRs #56/#57/#58 (core fixes, UI polish, and coverage hardening) raise this to 332 tests and 98.39% coverage once merged.
+
 | Test file | What it checks |
 |---|---|
 | `tests/test_pipeline.py` | The full `map_text_to_scf` and `analyze_audit_scope` flows: only retrieved candidates are accepted (a real SCF control the model was not shown is rejected), top k is enforced, NIST IDs such as `AC-2` and non-SCF domains are rejected, fractional confidence, retrieval beyond the first chunk, embedding-cache rebuilds (changed SCF data, a truncated file), database reloads when the file changes, no retries on authentication errors and a single retry layer |
 | `tests/test_fetch_scf.py` | Download, forced re-download, an interrupted download that leaves the previous file intact; parsing a synthetic SCF workbook, framework columns with any spacing, clamped weights, atomic writes, the release record, and an empty parse |
 | `tests/test_crosswalk.py`, `tests/test_exports.py` | Batch deduplication, per-finding errors, confidence-weighted ranking; formula-safe CSV; the OSCAL mapping-collection, including a parse with compliance-trestle's OSCAL models |
+| `tests/test_nist_ir_8477.py` | NIST IR 8477 relationship normalization, dual-clause quote trimming and verbatim substring verification (blanking unverified quotes), OSCAL `NIST_RELATIONSHIP_TO_OSCAL` mapping, and formula-safe CSV columns |
 | `tests/test_gap_analysis.py`, `tests/test_findings.py` | Gap matching per crosswalk column, requirement roll-up and coverage, the status filter, ID-column detection (including mapping columns with several IDs per cell), unknown-ID reporting; Security Hub field and control-ID extraction |
+| `tests/test_db_errors.py` | Missing, corrupt, and empty `scf_parsed.json` error messages without cross-session state, and non-fatal embeddings cache write failure |
 | `tests/test_evaluation.py`, `tests/test_onnx_encoder.py` | Gold-set construction from Security Hub and SCF mappings (including zero-padded 800-53 IDs), parsing the user guide's control pages, the retrieval and model metrics, the random baseline against brute force, the TF-IDF baseline, the evaluation CLI end to end; the ONNX encoder's truncation, padding, pooling and normalization with a fake session |
 | `tests/test_app.py` | Headless Streamlit `AppTest` runs of all three tools with a fake model: single and batch crosswalks, escaping of a malicious justification, results surviving a rerun, export buttons, scope analysis and a gap analysis on the lab CSV |
+| `tests/test_ui_common.py` | `md_escape`, input `fingerprint`, `show_if_current`, `resolve_lab_file` path-traversal guard, `load_lab_files`, `cap_batch`, `extract_pdf_text` page limit, and `read_uploaded_csv` error handling |
 | `tests/test_demo.py` | `DEMO_MODE`: activation values and the production guard, every catalog record passing the `SCFControl` schema, determinism with no real model loaded, the rejected `AC-2`, stamped CSV and OSCAL exports (validated with trestle), all three tools end to end in `AppTest` with the badge visible, and demo mode off by default |
 | `tests/test_mapper.py`, `tests/test_validate_mapping.py` | Schemas, prompt context formatting and the validator |
 
@@ -266,7 +274,7 @@ It reports retrieval hit rate, mean recall and MRR at k = 1 to 50 (50 is what th
 | 10 | 38.0% | 27.1% | 5.2% |
 | 50 | 62.0% | 46.2% | 22.8% |
 
-At k = 50, 38% of cases have no control among the model's candidates that the published mappings link to the Security Hub control, so retrieval is the pipeline's main bottleneck. The embedding search clearly beats word overlap and chance. The labels are transitive, so the numbers measure consistency with AWS's and SCF's published mappings, not whether a suggestion is right. The model step has not been scored yet; `--llm` does it with an OpenRouter key. [`eval/README.md`](eval/README.md) has the method, provenance, all k, a stricter subset, and the caveats.
+At k = 50, 38% of cases have no control among the model's candidates that the published mappings link to the Security Hub control, so retrieval is the pipeline's main bottleneck. The embedding search beats word overlap and chance. `scripts/compare_retrievers.py` also compares `all-MiniLM-L6-v2` against `bge-small-en-v1.5`, `bge-base-en-v1.5`, TF-IDF, and reciprocal-rank fusion hybrids in [`eval/retriever_comparison.md`](eval/retriever_comparison.md); none is a statistically reliable improvement at k = 10 or after adjusting for multiple comparisons, so the app keeps MiniLM. The labels are transitive, so the numbers measure consistency with AWS's and SCF's published mappings, not whether a suggestion is right. Only retrieval has been scored: the model step with `run_eval.py --llm` has not been scored yet because `OPENROUTER_API_KEY` was unset for v0.2.0. [`eval/README.md`](eval/README.md) has the method, provenance, all k, a stricter subset, and the caveats.
 
 ---
 
@@ -288,6 +296,7 @@ src/
   ui/pages/                     One module per tool (crosswalker, gap_analyzer, scope_analyzer)
   ui/components/                Sidebar, demo badge and styles
 scripts/run_eval.py             Build the gold set and score the pipeline
+scripts/compare_retrievers.py   Compare MiniLM against BGE, TF-IDF, and RRF hybrids
 scripts/import_awsdocs_controls.py  Security Hub controls from the public user guide sources
 scripts/generate_mock_output.py Regenerate lab_data/sample_outputs (needs an OpenRouter key)
 scripts/capture_screenshots.mjs Regenerate docs/screenshots from a DEMO_MODE run (Playwright)
@@ -302,15 +311,15 @@ DECISIONS.md                    Architecture decision records
 
 ## Limitations and measurement
 
-- **Retrieval results only; the model step is unmeasured.** Retrieval has been scored on SCF 2026.3 (see [Evaluation](#evaluation)): at k = 50, 62% of the 221 Security Hub controls in the gold set have at least one SCF control linked by the published mappings among the candidates, so 38% do not. The model step has not been scored against an OpenRouter model, so no precision figure is claimed. The retrieval run used the AWS user guide as of March 2023; the app's PyTorch embedding model and a hash-pinned ONNX export give identical results. The earlier sample outputs include weak matches and, for the Scope Analyzer, NIST IDs instead of SCF IDs, which validation now rejects.
-- **Validation proves existence, not fit.** An ID that passes validation is a real SCF control that was among the candidates. Whether it is the right control is the reviewer's call.
+- **Retrieval results only; the model step is unmeasured.** Retrieval has been scored on SCF 2026.3 (see [Evaluation](#evaluation)): at k = 50, 62% of the 221 Security Hub controls in the gold set have at least one SCF control linked by the published mappings among the candidates, so 38% do not. The model step with `run_eval.py --llm` has not been scored yet (`OPENROUTER_API_KEY` was unset for v0.2.0), so no model precision figure is claimed. The retrieval run used the AWS user guide as of March 2023; the app's PyTorch embedding model and a hash-pinned ONNX export give identical results. The earlier sample outputs include weak matches and, for the Scope Analyzer, NIST IDs instead of SCF IDs, which validation now rejects.
+- **Validation proves existence, not fit.** An ID that passes validation is a real SCF control that was among the candidates, and verified quotes are substrings of the input or SCF control description. Whether the control and its NIST IR 8477 relationship actually fit is the reviewer's call.
 - **Confidence is self-reported** by the model and is not calibrated.
 - **Retrieval bounds the answer.** If the right control is not among the retrieved candidates, the model cannot pick it.
-- **One model call per input, whole input sent.** Very long documents can exceed OpenRouter's context window or rate limits. Only retrieval is chunked, not the model call.
+- **One model call per input, capped at 60,000 characters.** Inputs longer than `MAX_INPUT_CHARS = 60_000` (about 15k tokens) are refused with `InputTooLongError` rather than truncated. Within that limit, the whole input is sent in one model call (only retrieval is chunked), which can still hit provider rate limits.
 - **Gap analysis compares IDs only.** "Listed" means the SCF ID appears in your list (with an in-place status, if you use the status filter). It does not check control names, design or operating effectiveness, and the compared column must hold SCF IDs (your own IDs work through a mapping column). Requirements are those SCF cites, and one listed control does not mean a requirement is met.
-- **OSCAL relationships are not asserted.** Every exported map is `intersects-with` with status `draft`; a reviewer has to confirm or refine each one.
+- **OSCAL mappings are unreviewed drafts.** `src/exports.py` maps NIST IR 8477 classifications through `NIST_RELATIONSHIP_TO_OSCAL` (`equal`, `subset-of`, `superset-of`, `intersects-with`, `no-relationship`) with `status: draft`; a human reviewer must verify or refine each relationship before relying on it.
 - **Framework references are SCF's.** The frameworks shown for a control come from SCF's published crosswalk, not from this tool.
-- **Large image.** The locked `torch` is the default CUDA build, so the Docker image is several GB. A CPU-only torch index would shrink it.
+- **CPU-only PyTorch wheels.** PR #55 routes Linux and Windows `torch` installs to the `pytorch-cpu` `uv` index (`torch` `2.16.0+cpu`, removing 19 CUDA, NVIDIA, and Triton packages from `uv.lock`; macOS stays on PyPI). The GitHub Actions CI Docker build dropped from 3m58s (on PR #56 without CPU torch) to 1m36s (on PR #55), though the container still bundles PyTorch CPU and `sentence-transformers`.
 
 ---
 

@@ -30,6 +30,7 @@ This file records the design decisions as the code implements them today. Each r
 - The download goes to `scf_raw.xlsx.part` and is renamed into place only when it is complete, so an interrupted download never leaves a truncated workbook that later runs would accept. **Download / Update SCF Data** passes `force=True`, so it always fetches the current release.
 - `scf_parsed.json` is also written to a temp file and renamed, so a crash mid-write never leaves truncated JSON. A parse that keeps no valid records returns an error and leaves the previous database in place.
 - The sheet name of the parsed release (e.g. "SCF 2025.4") is recorded in `data/scf_meta.json`, shown in the sidebar, and written into OSCAL exports.
+- The count of rows that failed Pydantic validation is stored as `skipped` in `data/scf_meta.json` (`_write_meta` in `src/fetch_scf.py:108`, called at lines 329-331) and read by `read_scf_skipped` (`src/fetch_scf.py:116-123`). When `skipped` is greater than 0, the sidebar displays a warning because missing controls can cause false gaps in gap analysis (`src/ui/components/sidebar.py:63-69`).
 - `load_scf_database` caches the parsed file keyed on its modification time and never caches a missing or unreadable file, so a database rebuilt from the sidebar or from `python src/fetch_scf.py` is picked up without a restart.
 
 ---
@@ -53,11 +54,13 @@ This file records the design decisions as the code implements them today. Each r
 
 **Status:** Accepted
 
-**Decision.** The LLM-facing schemas (`_LLMMappedControl`, `ScopeRecommendation`) ask only for control IDs, a confidence score, a justification (and, for scope, domains and reasoning). After the call:
+**Decision.** The LLM-facing schemas (`_LLMMappedControl` in `src/mapper.py:104`, `ScopeRecommendation`) ask only for control IDs, a NIST IR 8477 relationship (`equal`, `subset`, `superset`, `intersects`, or `no_relationship` in `VALID_RELATIONSHIPS`, `src/mapper.py:76-78`), a confidence score, dual-clause verbatim quotes (`source_quote` and `control_quote`), and a justification (for scope: domains, control IDs, and reasoning). Before calling the model, `_untrusted` (`src/mapper.py:584`) checks input length against `MAX_INPUT_CHARS = 60_000` (`src/mapper.py:51`) and raises `InputTooLongError` for longer input. It then removes any `<untrusted_input>` or `</untrusted_input>` tags inside the text (including whitespace after `<`, with `_UNTRUSTED_TAG` at `src/mapper.py:581`) and wraps the text in `<untrusted_input>` tags that the system prompt marks as data. After the call:
 
-- `_validate_mapping_result` and `_validate_scope_recommendation` normalize each ID (trim, strip brackets, uppercase), drop IDs that were not among the retrieved candidates, drop duplicates, and keep at most top k (3 per Crosswalker input, 10 per scope). The dropped IDs are returned in `rejected_control_ids` and shown in the UI.
+- `_validate_mapping_result` (`src/mapper.py:449`) and `_validate_scope_recommendation` normalize each ID (trim, strip brackets, uppercase), drop IDs that were not among the retrieved candidates, drop duplicates, and keep at most top k (3 per Crosswalker input, 10 per scope). The dropped IDs are returned in `rejected_control_ids` and shown in the UI.
+- `_normalize_relationship` (`src/mapper.py:81`) normalizes the relationship string to one of `VALID_RELATIONSHIPS`, falling back to `intersects`.
+- `_quote_in` (`src/mapper.py:440`) checks that each non-empty `source_quote` is a case-insensitive, collapsed-whitespace substring of the input text and that each non-empty `control_quote` is a substring of the SCF control description. Quotes that fail are blanked and recorded as `<control_id>:source` or `<control_id>:control` in `MappingResult.unverified_quotes` (`src/mapper.py:209`). `render_unverified_quotes` (`src/ui/common.py:163`) warns in the Crosswalker UI for both single and batch runs (`src/ui/pages/crosswalker.py:236, 279`, using `all_unverified` from `src/crosswalk.py:157`).
 - Scope domain names must match an SCF domain name (case-insensitive); others are returned in `rejected_domains`.
-- Confidence is clamped to 0–100; a fraction such as 0.85 is read as 85%.
+- Confidence is clamped to 0 to 100. A fraction such as 0.85 is read as 85%.
 - `domain`, `description` and `regulations` are copied from the database record.
 
 **Consequences.**
@@ -122,12 +125,13 @@ This file records the design decisions as the code implements them today. Each r
 - **Sources:** Security Hub control IDs (such as `CloudFront.3`, from `Compliance.SecurityControlId`, `ProductFields.ControlId` or the last `GeneratorId` segment, which must start with a letter so CIS rule numbers such as `1.4` are not mistaken for one) are `control` items. Pasted text and documents are `statement` items (`input-N`), listed by label in a back-matter resource.
 - **Targets:** SCF controls.
 - **Resources:** neither the SCF workbook nor the Security Hub controls reference is an OSCAL catalog, so the source and target resources use their own type tokens (`aws-security-hub-controls`, `input-document`, `control-framework`) and point by `#uuid` to back-matter resources whose `rlinks` give the published locations.
-- **Maps:** every map uses the relationship `intersects-with` and carries the model's confidence as `confidence-score.percentage` and its justification in `remarks`. Duplicate source–target pairs are merged, keeping the highest confidence.
+- **Maps:** `NIST_RELATIONSHIP_TO_OSCAL` (`src/exports.py:54-60`) translates the model's NIST IR 8477 relationship (`equal`, `subset`, `superset`, `intersects`, `no_relationship`) to the OSCAL tokens `equal`, `subset-of`, `superset-of`, `intersects-with`, and `no-relationship`. Unknown values default to `intersects-with` (`src/exports.py:166`). Each map carries `confidence-score.percentage` and pipe-separated `remarks` containing the input label, justification, and any kept `Source clause: "..."` and `Control clause: "..."` quotes (`src/exports.py:169-182`). Duplicate source-target pairs are merged, keeping the highest confidence.
+- `provenance.status` stays `draft` (`src/exports.py:221`), so every map requires human review.
 - The SCF release is recorded in the metadata remarks.
 
 **Consequences.**
 - The output parses as an OSCAL mapping-collection: `tests/test_exports.py` validates it with compliance-trestle's OSCAL models (a dev-only dependency) and checks that every `#uuid` reference resolves to a back-matter resource. Tools that resolve the sources and targets as OSCAL catalogs cannot, because none exists for either side.
-- `intersects-with` is the weakest positive relationship in NIST IR 8477. The tool does not establish subset, superset or equality, so it does not claim them. A reviewer who confirms a map can tighten the relationship and change the status.
+- The model assigns a NIST IR 8477 relationship and quotes, and quote verification checks only verbatim presence in the source or SCF text. Neither check confirms that the relationship classification is substantively right, so the export keeps `status: "draft"` and requires a human reviewer to verify every map.
 - OSCAL's mapping model is designed for control-to-control mappings. Policy text and documents are not controls, so they are modeled as `statement` sources under a local `#inputs` resource; the text itself is not embedded in the export.
 
 ---
@@ -159,7 +163,7 @@ This file records the design decisions as the code implements them today. Each r
 
 - `load_scf_database()` returns `DEMO_CATALOG`: 19 synthetic controls written for this project, with no SCF text and no SCF IDs. IDs use made-up prefixes that start with `D` (`DCRY-01`, `DIAM-02`) so they pass the `SCFControl` ID check, and domains are named "Demo …". The crosswalk columns name real frameworks (NIST SP 800-53, ISO 27001, SOC 2, PCI DSS, GDPR, …) with illustrative references, which are facts about those frameworks, not SCF content.
 - `_get_embedding_model()` returns a hashed bag-of-words encoder (CRC32 buckets of crudely stemmed words). The demo catalog is embedded directly, so the on-disk embedding cache of the real SCF is never touched.
-- `_get_llm()` returns a canned model with the same `with_structured_output(schema)` interface as the real chat model, built on a LangChain `RunnableLambda`. It reads the candidate list from the rendered prompt and returns the top three candidates, in retrieval order, with fixed confidences (82, 64, 47) and justifications that say they are demo output. For a scope, it returns the top six and their domains. It also returns `AC-2`, a NIST SP 800-53 ID, on every call, deliberately, so the demo shows validation rejecting an ID that was not among the candidates.
+- `_get_llm()` returns `CannedChatModel` (`src/demo.py:357`), a canned model with the same `with_structured_output(schema)` interface as the real chat model, built on a LangChain `RunnableLambda`. It reads the candidate list from the rendered prompt and returns the top three candidates, in retrieval order, with fixed confidences (82, 64, 47), NIST IR 8477 relationships cycled from `("subset", "intersects", "equal", "superset")`, placeholder `source_quote` (`"DEMO: Requirement clause from input"`) and `control_quote` (`"DEMO: Control clause from <ID>"`) strings, and justifications that say they are demo output (`src/demo.py:381-413`). Quote verification still runs on these outputs, so placeholder quotes that do not appear verbatim in the input or demo control text are blanked and listed in `unverified_quotes`. For a scope, it returns the top six and their domains. It also returns `AC-2`, a NIST SP 800-53 ID, on every call (with relationship `intersects` and placeholder quotes), deliberately, so the demo shows validation rejecting an ID that was not among the candidates.
 
 Everything else is the production code on demo data: the prompts, candidate retrieval and ranking, validation, enrichment, batch deduplication and Priority Score ranking, the gap analysis, and the exports. Demo mode never activates silently: every page and the sidebar carry a "DEMO MODE — synthetic catalog, canned model" badge, the sidebar hides the SCF download button, labels name the synthetic catalog, and exports are stamped (a "Demo Notice" column on every CSV row; `[DEMO DATA]` in the OSCAL title, and a notice in the metadata remarks, the mapping description and the target resource). It is off by default and refused when `ENVIRONMENT` is `production` or `staging`. `scripts/run_eval.py` and `scripts/generate_mock_output.py` refuse to run in demo mode, so demo output can never be recorded as an evaluation result or a sample of real output.
 
@@ -178,7 +182,7 @@ Everything else is the production code on demo data: the prompts, candidate retr
 **Context.** The first Gap Analyzer counted SCF controls. On SCF 2026.3, 407 SCF controls map to SOC 2, so a list that names two of them showed "405 not listed". A SOC 2 assessment is organised by Trust Services Criteria, of which SCF cites 61, and a reviewer reading "405 gaps" would overstate the work by several times. Real control inventories also rarely use SCF IDs as their own numbering; when they are mapped to the SCF, the mapping sits in a separate column, often with several SCF IDs per control.
 
 **Decision.**
-- `requirement_coverage` (`src/gap_analysis.py`) inverts the crosswalk column: for each framework reference SCF cites, it lists the SCF controls mapped to it and which of them are listed. The report leads with "requirements with a listed control" and keeps the SCF-control view as a second tab.
+- `requirement_coverage` (`src/gap_analysis.py`) inverts the crosswalk column: for each framework reference SCF cites, it lists the SCF controls mapped to it and which of them are listed. The Gap Analyzer UI displays three tabs (`src/ui/pages/gap_analyzer.py:242-248`): **By requirement**, **Controls not listed**, and **Full Checklist**. Each tab provides its own CSV download (`requirements_<framework>.csv`, `gaps_<framework>.csv`, and `checklist_<framework>.csv`).
 - References are rolled up only where the framework's own structure makes the level unambiguous: SOC 2 points of focus (`CC1.1-POF1`) to their criterion (category headings such as `P1.0` are dropped, as they are not criteria), ISO 27001 lettered list items (`6.1.1(e)(1)`) to their clause. Other frameworks keep SCF's references as written (PCI DSS `12.1.1`, NIST CSF `GV.SC-01`, HIPAA `164.308(a)(5)`), since rolling those up would merge requirements that are assessed separately.
 - The ID column is detected by the share of its values that are SCF IDs (then by their count), so own numbering that happens to collide with a few SCF IDs loses to a mapping column, falling back to the header rules, and a cell may hold several IDs separated by `;`, `,`, `|` or new lines. A list with its own numbering and an SCF mapping column therefore works without reformatting.
 
@@ -195,11 +199,29 @@ Everything else is the production code on demo data: the prompts, candidate retr
 
 **Context.** ADR-005 bound the model-backed tools to Groq through `langchain-groq`. That tied the app, the evaluation (`scripts/run_eval.py --llm`) and the sample-output script to a single vendor's model catalogue, although the evaluation needs to compare models, including ones Groq does not serve.
 
-**Decision.** `_get_llm` (`src/mapper.py`) builds LangChain's `ChatOpenAI(temperature=0, max_retries=0)` pointed at OpenRouter's OpenAI-compatible endpoint (`https://openrouter.ai/api/v1`), with the key from `OPENROUTER_API_KEY` and the model from `OPENROUTER_MODEL`, defaulting to `meta-llama/llama-3.1-8b-instruct`, the same Llama 3.1 8B family as before. Structured output still goes through `with_structured_output`. `langchain-groq` and `groq` are removed from the dependencies.
+**Decision.** `_get_llm` (`src/mapper.py`) builds LangChain's `ChatOpenAI(temperature=0, max_retries=0, max_tokens=MAX_OUTPUT_TOKENS)` pointed at OpenRouter's OpenAI-compatible endpoint (`https://openrouter.ai/api/v1`), with the key from `OPENROUTER_API_KEY` and the model from `OPENROUTER_MODEL`, defaulting to `meta-llama/llama-3.1-8b-instruct`, the same Llama 3.1 8B family as before. `MAX_OUTPUT_TOKENS = 2048` (`src/mapper.py:546`, passed at line 573). Structured output still goes through `with_structured_output`. `langchain-groq` and `groq` are removed from the dependencies.
 
 **Consequences.**
 - Any model OpenRouter serves can be set through `OPENROUTER_MODEL` without code changes, so the evaluation can score several models on the same gold set.
+- Without `max_tokens`, OpenRouter reserves the model's full remaining context for the reply (about 115k tokens for Llama 3.1 8B) and returns HTTP 402 when the account balance cannot cover that reservation. Setting `MAX_OUTPUT_TOKENS = 2048` leaves headroom above the longest expected output (a scope analysis with at most `SCOPE_MAX_CONTROLS` = 10 control IDs).
 - The retry policy from ADR-005 is unchanged: the client's own retries stay off and `_invoke_chain` is the only retry layer.
 - The submitted text now goes to OpenRouter, which forwards it to the model's upstream provider. The UI, README and SECURITY.md name OpenRouter; which upstream provider serves a request, and its data policy, depend on OpenRouter's routing for the chosen model.
 - The committed sample outputs in `lab_data/sample_outputs/` predate this switch and came from Groq's `llama-3.1-8b-instant`; they are not regenerated.
 - The Gap Analyzer and `DEMO_MODE` are unaffected: neither calls a model.
+
+---
+
+## ADR-013: Route Linux and Windows PyTorch installs to CPU-only wheels
+
+**Status:** Accepted
+
+**Context.** `sentence-transformers` depends on `torch`. On Linux and Windows, the default PyPI wheel for `torch` pulls in CUDA runtime libraries, NVIDIA packages, and Triton even though this app and its CI Docker image run embeddings on CPU only.
+
+**Decision.** `pyproject.toml` defines an explicit uv index named `pytorch-cpu` at `https://download.pytorch.org/whl/cpu` (`explicit = true`, lines 68-71) and declares `torch>=2.2` directly under `[project].dependencies` (line 26) so `[tool.uv.sources]` (lines 73-76) routes `torch` to `pytorch-cpu` when `sys_platform == 'linux' or sys_platform == 'win32'`. Because `explicit = true`, no other package resolves from that index.
+
+**Consequences.**
+- Linux and Windows lock to `torch 2.16.0+cpu` from `pytorch-cpu`. macOS (and other platforms outside Linux and Windows, such as Emscripten) remain on PyPI (`torch 2.16.0`).
+- Removing the CUDA dependency chain drops 19 packages from `uv.lock`: 3 `cuda-*` packages (`cuda-bindings`, `cuda-pathfinder`, `cuda-toolkit`), 15 `nvidia-*` packages, and `triton`. None remain in `uv.lock`.
+- The CI Docker `build` job runtime dropped from 3m58s to 1m36s.
+- `torch>=2.2` is listed directly even though `sentence-transformers` already requires it, because uv needs a direct declaration to apply `[tool.uv.sources]` routing cleanly.
+- GPU acceleration is not installed by default on Linux or Windows. Users who need CUDA wheels must change the index configuration locally.
