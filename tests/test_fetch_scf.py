@@ -572,3 +572,99 @@ def test_read_scf_skipped_rejects_boolean(tmp_path):
     assert fetch_scf_module.read_scf_skipped(str(meta)) == 0
     meta.write_text(json.dumps({"skipped": False}), encoding="utf-8")
     assert fetch_scf_module.read_scf_skipped(str(meta)) == 0
+
+
+def test_parse_scf_without_main_scf_sheet_returns_false(tmp_path, monkeypatch):
+    import pandas as pd
+    import fetch_scf as fetch_scf_module
+
+    raw = tmp_path / "scf_raw.xlsx"
+    parsed = tmp_path / "scf_parsed.json"
+    with pd.ExcelWriter(raw) as writer:
+        pd.DataFrame({"x": [1]}).to_excel(
+            writer, sheet_name="SCF Domains & Principles", index=False
+        )
+        pd.DataFrame(
+            [["GOV-01", "Run a program."]],
+            columns=["SCF #", "Control Description"],
+        ).to_excel(writer, sheet_name="Summary", index=False)
+
+    monkeypatch.setattr(fetch_scf_module, "RAW_SCF_FILE", str(raw))
+    monkeypatch.setattr(fetch_scf_module, "PARSED_JSON_FILE", str(parsed))
+
+    assert fetch_scf_module.parse_scf() is False
+    assert not parsed.exists()
+
+
+def test_parse_scf_non_numeric_weight_falls_back_to_one(tmp_path, monkeypatch):
+    rows = [
+        ["Governance", "GOV-01", "Run a program.", "N/A", None, None, None, None, None]
+    ]
+    ok, records = _parse(tmp_path, monkeypatch, rows)
+    assert ok is True
+    assert records[0]["weight"] == 1
+
+
+def test_parse_scf_warns_when_meta_write_fails(tmp_path, monkeypatch, caplog):
+    import fetch_scf as fetch_scf_module
+
+    blocker = tmp_path / "not_a_directory"
+    blocker.write_text("file", encoding="utf-8")
+    monkeypatch.setattr(
+        fetch_scf_module, "META_JSON_FILE", str(blocker / "scf_meta.json")
+    )
+    rows = [["Governance", "GOV-01", "Run a program.", 5, None, None, None, None, None]]
+
+    with caplog.at_level("WARNING", logger=fetch_scf_module.logger.name):
+        ok, records = _parse(tmp_path, monkeypatch, rows)
+
+    assert ok is True
+    assert len(records) == 1
+    assert "Could not record SCF release metadata" in caplog.text
+
+
+def test_parse_scf_cleans_temp_file_when_replace_fails(tmp_path, monkeypatch):
+    import fetch_scf as fetch_scf_module
+
+    raw = tmp_path / "scf_raw.xlsx"
+    parsed = tmp_path / "scf_parsed.json"
+    parsed.write_text('[{"control_id": "OLD-01"}]', encoding="utf-8")
+    rows = [["Governance", "GOV-01", "Run a program.", 5, None, None, None, None, None]]
+    _write_workbook(raw, rows, COLUMNS)
+
+    monkeypatch.setattr(fetch_scf_module, "RAW_SCF_FILE", str(raw))
+    monkeypatch.setattr(fetch_scf_module, "PARSED_JSON_FILE", str(parsed))
+    monkeypatch.setattr(
+        fetch_scf_module, "META_JSON_FILE", str(tmp_path / "scf_meta.json")
+    )
+
+    def fail_replace(_src, _dst):
+        raise OSError("rename failed")
+
+    monkeypatch.setattr(fetch_scf_module.os, "replace", fail_replace)
+
+    assert fetch_scf_module.parse_scf() is False
+    assert list(tmp_path.glob("*.part")) == []
+    assert parsed.read_text(encoding="utf-8") == '[{"control_id": "OLD-01"}]'
+
+
+@pytest.mark.parametrize("downloaded", [True, False])
+def test_main_runs_parse_only_when_download_succeeds(monkeypatch, downloaded):
+    import fetch_scf as fetch_scf_module
+
+    calls = []
+
+    monkeypatch.setattr(
+        fetch_scf_module, "setup_directories", lambda: calls.append("setup")
+    )
+    monkeypatch.setattr(
+        fetch_scf_module,
+        "download_scf",
+        lambda: calls.append("download") or downloaded,
+    )
+    monkeypatch.setattr(fetch_scf_module, "parse_scf", lambda: calls.append("parse"))
+
+    fetch_scf_module.main()
+
+    expected = ["setup", "download", "parse"] if downloaded else ["setup", "download"]
+    assert calls == expected
