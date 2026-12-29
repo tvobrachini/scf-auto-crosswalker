@@ -180,3 +180,46 @@ def test_own_numbering_with_a_mapping_column(scf_sample):
     listed = {r["SCF Control ID"] for r in report.rows if r["Status"] == STATUS_COVERED}
     assert "CRY-01" in listed
     assert report.unknown_ids == ["NOT-AN-ID"]
+
+
+def test_split_refs_handles_none_and_na():
+    assert split_refs(None) == []
+    assert split_refs(float("nan")) == []
+    assert split_refs(pd.NA) == []
+    assert split_refs("") == []
+
+
+def test_detect_id_column_handles_empty_columns(scf_sample):
+    empty_df = pd.DataFrame()
+    assert detect_id_column(empty_df) is None
+    assert detect_id_column(empty_df, {"CRY-01"}) is None
+
+    report = analyze_gaps(scf_sample, ["AICPA SOC 2 (2017)"], empty_df)
+    assert report.id_column == ""
+    assert report.covered == 0
+    assert report.gaps == len(report.rows)
+
+
+def test_default_in_place_statuses_allows_no_exceptions():
+    from gap_analysis import default_in_place_statuses
+
+    statuses = [
+        "Implemented (no exceptions)",
+        "Operating effectively - no exceptions",
+        "In place (no issues)",
+        "No longer implemented",
+        "No exception process in place",
+        "No issue tracking implemented",
+        "Implemented: No",
+        "No control in place",
+        "Not Implemented",
+        "Partially implemented",
+        "Planned",
+        "Pending",
+        "In progress",
+    ]
+    assert default_in_place_statuses(statuses) == [
+        "Implemented (no exceptions)",
+        "Operating effectively - no exceptions",
+        "In place (no issues)",
+    ]

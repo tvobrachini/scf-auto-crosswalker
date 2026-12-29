@@ -92,11 +92,9 @@ def detail_rows(results: list[CrosswalkResult]) -> list[dict]:
                     "SCF Control ID": m.control_id,
                     "SCF Domain": m.domain,
                     "Control Description": m.description,
-                    "NIST IR 8477 Relationship": getattr(
-                        m, "relationship", "intersects"
-                    ),
-                    "Source Clause": getattr(m, "source_quote", ""),
-                    "Control Clause": getattr(m, "control_quote", ""),
+                    "NIST IR 8477 Relationship": m.relationship,
+                    "Source Clause": m.source_quote,
+                    "Control Clause": m.control_quote,
                     "Model Confidence (%)": m.confidence,
                     "Model Justification": m.justification,
                 }
@@ -118,6 +116,8 @@ def aggregate(results: list[CrosswalkResult], scf_dict: dict[str, dict]) -> list
     merged: dict[str, dict] = {}
     for r in results:
         for m in r.mappings:
+            if m.relationship == "no_relationship":
+                continue
             row = merged.setdefault(
                 m.control_id,
                 {
@@ -128,6 +128,9 @@ def aggregate(results: list[CrosswalkResult], scf_dict: dict[str, dict]) -> list
                     "Findings": 0,
                     "_texts": {},
                     "_best": -1,
+                    "Relationship": "",
+                    "Source Clause": "",
+                    "Control Clause": "",
                     "Sample Model Justification": "",
                     "Source Controls": [],
                     "Regulations": m.regulations,
@@ -137,6 +140,9 @@ def aggregate(results: list[CrosswalkResult], scf_dict: dict[str, dict]) -> list
             row["_texts"][r.input.text] = m.confidence
             if m.confidence > row["_best"]:
                 row["_best"] = m.confidence
+                row["Relationship"] = m.relationship
+                row["Source Clause"] = m.source_quote
+                row["Control Clause"] = m.control_quote
                 row["Sample Model Justification"] = m.justification
             source = r.input.source_id or r.input.label
             if source not in row["Source Controls"]:

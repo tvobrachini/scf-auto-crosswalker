@@ -45,6 +45,31 @@ def test_csv_neutralizes_formulas_in_string_dtype_columns():
     assert [r[0] for r in rows[1:]] == ["'=1+1", "ok"]
 
 
+def test_csv_neutralizes_newline_and_leading_whitespace_formulas():
+    values = [
+        "\n=1+1",
+        "\n+1",
+        "\r=1+1",
+        ' =HYPERLINK("http://x")',
+        "  +1",
+        " \t-2",
+        "  @SUM(A1)",
+        "  safe text",
+    ]
+    df = pd.DataFrame({"a": values})
+    rows = list(csv.reader(io.StringIO(to_safe_csv(df, demo=False).decode("utf-8"))))
+    assert [r[0] for r in rows[1:]] == [
+        "'\n=1+1",
+        "'\n+1",
+        "'\r=1+1",
+        '\' =HYPERLINK("http://x")',
+        "'  +1",
+        "' \t-2",
+        "'  @SUM(A1)",
+        "  safe text",
+    ]
+
+
 def test_oscal_groups_sources_and_merges_duplicates():
     results = [
         _result("Finding 1", "CloudFront.3", ("CRY-03", 70)),
@@ -103,3 +128,36 @@ def test_oscal_output_validates_against_trestle_models():
     collection = model.mapping_collection
     assert len(collection.mappings) == 2
     assert collection.provenance.status == "draft"
+
+
+def test_oscal_duplicate_merge_prefers_positive_over_no_relationship():
+    from crosswalk import CrosswalkInput, CrosswalkResult
+    from mapper import MappedControl
+
+    inp = CrosswalkInput(label="Finding", text="t", source_id="CloudFront.3")
+    r1 = CrosswalkResult(
+        input=inp,
+        mappings=[
+            MappedControl(
+                control_id="CRY-03",
+                confidence=80,
+                relationship="subset",
+                justification="Relevant",
+            )
+        ],
+    )
+    r2 = CrosswalkResult(
+        input=inp,
+        mappings=[
+            MappedControl(
+                control_id="CRY-03",
+                confidence=95,
+                relationship="no_relationship",
+                justification="Unrelated",
+            )
+        ],
+    )
+    collection = oscal_mapping_collection([r1, r2], demo=False)
+    [entry] = collection["mapping-collection"]["mappings"][0]["maps"]
+    assert entry["relationship"] == "subset-of"
+    assert entry["confidence-score"]["percentage"] == 0.8

@@ -1,7 +1,10 @@
+from contextlib import contextmanager
 import json
 import logging
-import re
 import os
+import re
+import tempfile
+from urllib.parse import urljoin, urlparse
 
 import pandas as pd
 import requests
@@ -42,6 +45,41 @@ class SCFControl(BaseModel):
 
 # We use the official GitHub API to dynamically get the latest release
 GITHUB_API_URL = "https://api.github.com/repos/securecontrolsframework/securecontrolsframework/releases/latest"
+MAX_SCF_BYTES = 100 * 1024 * 1024  # 100 MB
+
+
+@contextmanager
+def _atomic_write(path: str, mode: str = "w", encoding: str | None = "utf-8"):
+    """Write to a temp file in the target directory and atomically replace on success."""
+    parent = os.path.dirname(os.path.abspath(path))
+    os.makedirs(parent, exist_ok=True)
+    fd, tmp_path = tempfile.mkstemp(dir=parent, suffix=".part")
+    try:
+        try:
+            f = os.fdopen(fd, mode, encoding=None if "b" in mode else encoding)
+        except BaseException:
+            os.close(fd)
+            raise
+        with f:
+            yield f
+        os.replace(tmp_path, path)
+    finally:
+        if os.path.exists(tmp_path):
+            os.remove(tmp_path)
+
+
+def _is_allowed_download_url(url: object) -> bool:
+    """Allow only HTTPS URLs hosted on GitHub or githubusercontent.com."""
+    if not isinstance(url, str):
+        return False
+    parsed = urlparse(url)
+    host = (parsed.hostname or "").lower()
+    return (
+        parsed.scheme == "https"
+        and not parsed.username
+        and not parsed.password
+        and (host == "github.com" or host.endswith(".githubusercontent.com"))
+    )
 
 
 def setup_directories():
@@ -81,19 +119,62 @@ def download_scf(force: bool = False):
             logger.error("Could not find an .xlsx file in the latest GitHub release.")
             return False
 
-        logger.info("Downloading from %s...", download_url)
-        file_response = requests.get(download_url, stream=True, timeout=10)
-        file_response.raise_for_status()
+        if not _is_allowed_download_url(download_url):
+            logger.error("Refusing unexpected SCF download URL: %s", download_url)
+            return False
 
-        tmp_file = RAW_SCF_FILE + ".part"
-        try:
-            with open(tmp_file, "wb") as f:
+        logger.info("Downloading from %s...", download_url)
+        current_url = download_url
+        max_redirects = 5
+        file_response = None
+        for _ in range(max_redirects + 1):
+            resp = requests.get(
+                current_url, stream=True, timeout=10, allow_redirects=False
+            )
+            if resp.status_code in (301, 302, 303, 307, 308):
+                location = resp.headers.get("Location")
+                resp.close()
+                if not location:
+                    logger.error("SCF download redirect missing Location header.")
+                    return False
+                next_url = urljoin(current_url, location)
+                if not _is_allowed_download_url(next_url):
+                    logger.error("Refusing unexpected SCF redirect URL: %s", next_url)
+                    return False
+                current_url = next_url
+                continue
+            file_response = resp
+            break
+        if file_response is None:
+            logger.error("SCF download exceeded %d redirects.", max_redirects)
+            return False
+
+        with file_response:
+            file_response.raise_for_status()
+            content_length = file_response.headers.get("Content-Length")
+            if (
+                isinstance(content_length, str)
+                and content_length.isdigit()
+                and int(content_length) > MAX_SCF_BYTES
+            ):
+                logger.error(
+                    "SCF download Content-Length (%s bytes) exceeds %d byte limit.",
+                    content_length,
+                    MAX_SCF_BYTES,
+                )
+                return False
+
+            total_bytes = 0
+            with _atomic_write(RAW_SCF_FILE, mode="wb") as f:
                 for chunk in file_response.iter_content(chunk_size=8192):
+                    if not chunk:
+                        continue
+                    total_bytes += len(chunk)
+                    if total_bytes > MAX_SCF_BYTES:
+                        raise ValueError(
+                            f"SCF download exceeds {MAX_SCF_BYTES} byte limit"
+                        )
                     f.write(chunk)
-            os.replace(tmp_file, RAW_SCF_FILE)
-        finally:
-            if os.path.exists(tmp_file):
-                os.remove(tmp_file)
 
         logger.info("Successfully downloaded latest SCF Excel file.")
         return True
@@ -107,7 +188,7 @@ def download_scf(force: bool = False):
 
 def _write_meta(meta: dict) -> None:
     try:
-        with open(META_JSON_FILE, "w", encoding="utf-8") as f:
+        with _atomic_write(META_JSON_FILE, mode="w", encoding="utf-8") as f:
             json.dump(meta, f)
     except OSError as e:
         logger.warning("Could not record SCF release metadata: %s", e)
@@ -120,7 +201,9 @@ def read_scf_skipped(meta_file: str | None = None) -> int:
             skipped = json.load(f).get("skipped", 0)
     except (OSError, ValueError, AttributeError):
         return 0
-    return skipped if isinstance(skipped, int) and skipped > 0 else 0
+    if isinstance(skipped, bool) or not isinstance(skipped, int) or skipped <= 0:
+        return 0
+    return skipped
 
 
 def read_scf_release(meta_file: str | None = None) -> str | None:
@@ -137,25 +220,25 @@ def parse_scf():
     """Parses the massive Excel file into a lightweight JSON database for the AI."""
     logger.info("Parsing SCF Excel file...")
     try:
-        xls = pd.ExcelFile(RAW_SCF_FILE)
-        # Find the correct main sheet, usually named "SCF 2025.4" or similar
-        target_sheet = None
-        for sheet in xls.sheet_names:
-            if sheet.startswith("SCF ") and "Domains & Principles" not in sheet:
-                target_sheet = sheet
-                break
+        with pd.ExcelFile(RAW_SCF_FILE) as xls:
+            # Find the correct main sheet, usually named "SCF 2025.4" or similar
+            target_sheet = None
+            for sheet in xls.sheet_names:
+                if sheet.startswith("SCF ") and "Domains & Principles" not in sheet:
+                    target_sheet = sheet
+                    break
 
-        if not target_sheet:
-            logger.error(
-                "Could not find the main SCF sheet. Available sheets: %s",
-                xls.sheet_names,
-            )
-            return False
+            if not target_sheet:
+                logger.error(
+                    "Could not find the main SCF sheet. Available sheets: %s",
+                    xls.sheet_names,
+                )
+                return False
 
-        logger.info("Found main sheet: %s", target_sheet)
-        df = pd.read_excel(
-            RAW_SCF_FILE, sheet_name=target_sheet
-        )  # headers usually start on row 0 now
+            logger.info("Found main sheet: %s", target_sheet)
+            df = pd.read_excel(
+                xls, sheet_name=target_sheet
+            )  # headers usually start on row 0 now
 
         # We only want to keep essential columns for the AI context to save tokens
         id_col = next((col for col in df.columns if "scf #" in str(col).lower()), None)
@@ -255,7 +338,7 @@ def parse_scf():
             # SCF usually has weights from 1 to 10
             try:
                 weight_val = int(weight_val)
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 weight_val = 1
             # Keep the control even if its weight is out of range.
             weight_val = max(1, min(10, weight_val))
@@ -309,14 +392,8 @@ def parse_scf():
 
         # Write to a temp file and rename, so a crash never leaves a truncated
         # database behind.
-        tmp_file = PARSED_JSON_FILE + ".part"
-        try:
-            with open(tmp_file, "w", encoding="utf-8") as f:
-                json.dump(records, f, indent=2, ensure_ascii=False)
-            os.replace(tmp_file, PARSED_JSON_FILE)
-        finally:
-            if os.path.exists(tmp_file):
-                os.remove(tmp_file)
+        with _atomic_write(PARSED_JSON_FILE, mode="w", encoding="utf-8") as f:
+            json.dump(records, f, indent=2, ensure_ascii=False)
 
         logger.info("Successfully parsed %d controls.", len(records))
         logger.info("Saved lightweight AI database to %s", PARSED_JSON_FILE)

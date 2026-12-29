@@ -15,6 +15,7 @@ from exports import (
 from mapper import (
     MappedControl,
     MappingResult,
+    _LLMMappedControl,
     _normalize_relationship,
     _validate_mapping_result,
 )
@@ -274,3 +275,136 @@ def test_detail_rows_and_csv_export_contain_nist_ir_8477_columns():
     row_data = dict(zip(headers, parsed_csv[1]))
     # Formula prefix must be escaped with leading apostrophe
     assert row_data["Source Clause"] == "'=HYPERLINK('http://malicious.test')"
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("not_equal", "intersects"),
+        ("not equal", "intersects"),
+        ("not-equal", "intersects"),
+        ("not_a_subset", "intersects"),
+        ("not_subset", "intersects"),
+        ("no_subset", "intersects"),
+        ("no_equal", "intersects"),
+        ("no_superset", "intersects"),
+        ("non_subset", "intersects"),
+        ("nonsubset", "intersects"),
+        ("non_equal", "intersects"),
+        ("nonequal", "intersects"),
+        ("non_superset", "intersects"),
+        ("nonsuperset", "intersects"),
+        ("unequal", "intersects"),
+        ("is_unequal", "intersects"),
+        ("not_equal_relationship", "intersects"),
+        ("no_rel", "no_relationship"),
+        ("no_relation", "no_relationship"),
+        ("no_direct_relationship", "no_relationship"),
+        ("not_related", "no_relationship"),
+        ("not related", "no_relationship"),
+        ("non-related", "no_relationship"),
+        ("NoRelationship", "no_relationship"),
+        ("norelationship", "no_relationship"),
+        ("not_a_relationship", "no_relationship"),
+        ("subset relationship, no gaps", "subset"),
+        ("subset_no_irrelevant_gaps", "subset"),
+        ("equal_no_release_needed", "equal"),
+        ("not/equal", "intersects"),
+        ("not:equal", "intersects"),
+        ("not.equal", "intersects"),
+        ("not(equal)", "intersects"),
+        ("cannot_equal", "intersects"),
+        ("none_equal", "intersects"),
+        ("neither_subset_nor_superset", "intersects"),
+        ("normal_subset", "subset"),
+    ],
+)
+def test_normalize_relationship_handles_negation(raw, expected):
+    assert _normalize_relationship(raw) == expected
+
+
+def test_validate_mapping_result_caps_before_quote_verification():
+    raw_result = MappingResult(
+        mappings=[
+            MappedControl(
+                control_id="CRY-01",
+                confidence=90,
+                source_quote="Use TLS 1.3",
+                control_quote="Enforce TLS 1.3",
+                justification="a",
+            ),
+            MappedControl(
+                control_id="CRY-02",
+                confidence=80,
+                source_quote="Encrypt at rest",
+                control_quote="Encrypt stored data",
+                justification="b",
+            ),
+            MappedControl(
+                control_id="CRY-03",
+                confidence=70,
+                source_quote="Fabricated input quote",
+                control_quote="Fabricated control quote",
+                justification="c",
+            ),
+        ]
+    )
+    allowed = {
+        "CRY-01": {"description": "Enforce TLS 1.3 for all traffic"},
+        "CRY-02": {"description": "Encrypt stored data with AES-256"},
+        "CRY-03": {"description": "Rotate cryptographic keys annually"},
+    }
+    validated = _validate_mapping_result(
+        raw_result,
+        allowed,
+        top_k=2,
+        source_text="Use TLS 1.3 and Encrypt at rest.",
+    )
+    assert [m.control_id for m in validated.mappings] == ["CRY-01", "CRY-02"]
+    assert validated.capped_control_ids == ["CRY-03"]
+    assert validated.unverified_quotes == []
+
+
+def test_llm_mapped_control_allows_none_and_coerces_on_map(monkeypatch, scf_sample):
+    import mapper
+    from langchain_core.runnables import RunnableLambda
+
+    llm_item = _LLMMappedControl(
+        control_id="CRY-03",
+        confidence=90,
+        relationship=None,
+        source_quote=None,
+        control_quote=None,
+        justification="TLS",
+    )
+    assert llm_item.relationship is None
+    assert llm_item.source_quote is None
+    assert llm_item.control_quote is None
+
+    class NullFieldLLM:
+        def with_structured_output(self, schema):
+            return RunnableLambda(
+                lambda _: schema(
+                    mappings=[
+                        {
+                            "control_id": "CRY-03",
+                            "confidence": 90,
+                            "relationship": None,
+                            "source_quote": None,
+                            "control_quote": None,
+                            "justification": "TLS",
+                        }
+                    ]
+                )
+            )
+
+    monkeypatch.setattr(mapper, "load_scf_database", lambda: scf_sample)
+    monkeypatch.setattr(mapper, "_get_llm", lambda: NullFieldLLM())
+    monkeypatch.setattr(mapper, "_semantic_filter", lambda *a, **k: scf_sample)
+
+    result = mapper.map_text_to_scf("Require TLS")
+    assert result is not None
+    [m] = result.mappings
+    assert m.relationship == "intersects"
+    assert m.source_quote == ""
+    assert m.control_quote == ""

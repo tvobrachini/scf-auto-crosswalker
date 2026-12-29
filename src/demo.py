@@ -343,15 +343,27 @@ class DemoEmbeddingModel:
 # --- Canned model ----------------------------------------------------------------------
 
 _CONFIDENCES = (82, 64, 47, 38, 31, 27)
-_CANDIDATE_LINE = re.compile(r"^\[([^\]\s]+)\]\s*([^:]*):", re.MULTILINE)
+_CANDIDATE_LINE = re.compile(r"^\[([^\]\s]+)\]\s*([^:]*):\s*(.*)$", re.MULTILINE)
+_UNTRUSTED_BODY = re.compile(
+    r"<untrusted_input>\s*(.*?)\s*</untrusted_input>", re.DOTALL
+)
 _TOP_K = re.compile(r"top (\d+) most relevant")
 _SCOPE_PICKS = 6
 
 
-def _candidates(system_text: str) -> list[tuple[str, str]]:
-    """(ID, domain) of each candidate line in the prompt, in retrieval order."""
+def _candidates(system_text: str) -> list[tuple[str, str, str]]:
+    """(ID, domain, description) of each candidate line in the prompt, in retrieval order."""
     _, _, section = system_text.partition("Candidate SCF controls:")
     return _CANDIDATE_LINE.findall(section)
+
+
+def _short_excerpt(text: str, max_chars: int = 120) -> str:
+    """Return a short verbatim substring (whitespace-collapsed) without ellipsis."""
+    clean = " ".join(text.split())
+    if len(clean) <= max_chars:
+        return clean
+    cut = clean[:max_chars].rsplit(" ", 1)[0].strip()
+    return cut or clean[:max_chars]
 
 
 class CannedChatModel:
@@ -378,24 +390,26 @@ class CannedChatModel:
         return RunnableLambda(respond)
 
 
-def _mapping_payload(candidates: list[tuple[str, str]], user: str) -> dict:
+def _mapping_payload(candidates: list[tuple[str, str, str]], user: str) -> dict:
     match = _TOP_K.search(user)
     top_k = int(match.group(1)) if match else 3
     picks = candidates[: min(top_k, len(_CONFIDENCES))]
+    body_match = _UNTRUSTED_BODY.search(user)
+    source_quote = _short_excerpt(body_match.group(1)) if body_match else ""
     _demo_relationships = ("subset", "intersects", "equal", "superset")
     mappings = [
         {
             "control_id": cid,
             "confidence": _CONFIDENCES[rank],
             "relationship": _demo_relationships[rank % len(_demo_relationships)],
-            "source_quote": "DEMO: Requirement clause from input",
-            "control_quote": f"DEMO: Control clause from {cid}",
+            "source_quote": source_quote,
+            "control_quote": _short_excerpt(description),
             "justification": (
                 f"DEMO OUTPUT (canned model, no LLM): rank {rank + 1} of "
                 f"{len(candidates)} candidates by local demo retrieval similarity."
             ),
         }
-        for rank, (cid, _) in enumerate(picks)
+        for rank, (cid, _, description) in enumerate(picks)
     ]
     mappings.append(
         {
@@ -413,12 +427,12 @@ def _mapping_payload(candidates: list[tuple[str, str]], user: str) -> dict:
     return {"mappings": mappings}
 
 
-def _scope_payload(candidates: list[tuple[str, str]]) -> dict:
+def _scope_payload(candidates: list[tuple[str, str, str]]) -> dict:
     picks = candidates[:_SCOPE_PICKS]
-    domains = list(dict.fromkeys(domain.strip() for _, domain in picks))
+    domains = list(dict.fromkeys(domain.strip() for _, domain, _ in picks))
     return {
         "recommended_domains": domains,
-        "recommended_control_ids": [cid for cid, _ in picks] + [DEMO_REJECTED_ID],
+        "recommended_control_ids": [cid for cid, _, _ in picks] + [DEMO_REJECTED_ID],
         "reasoning": (
             f"DEMO OUTPUT (canned model, no LLM): these are the {len(picks)} "
             "candidate controls that the local demo retrieval ranked highest for "

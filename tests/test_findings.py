@@ -82,3 +82,46 @@ def test_cis_and_pci_generator_ids_are_not_control_ids():
     assert (
         finding_control_id({"GeneratorId": "security-control/Lambda.1"}) == "Lambda.1"
     )
+
+
+def test_finding_to_text_tolerates_malformed_nested_types():
+    text = finding_to_text(
+        {
+            "Title": "S3.8",
+            "Remediation": "see docs",
+            "Resources": "arn:aws:s3:::bucket",
+            "Severity": ["HIGH"],
+            "Compliance": 123,
+        }
+    )
+    assert text == "Title: S3.8"
+
+    text2 = finding_to_text(
+        {
+            "Title": "S3.8",
+            "Remediation": {"Recommendation": ["not-a-dict"]},
+            "Resources": [
+                {"Type": 123},
+                {"Type": ["list"]},
+                {"Type": ""},
+                {"Type": "AwsS3Bucket"},
+            ],
+        }
+    )
+    assert text2 == "Title: S3.8\nResource types: AwsS3Bucket"
+
+
+def test_finding_control_id_tolerates_non_dict_nested_sections():
+    from findings import finding_control_id
+
+    assert (
+        finding_control_id(
+            {
+                "Compliance": "FAILED",
+                "ProductFields": ["ControlId"],
+                "GeneratorId": "security-control/S3.8",
+            }
+        )
+        == "S3.8"
+    )
+    assert finding_control_id({"Compliance": 123, "ProductFields": True}) is None

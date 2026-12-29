@@ -150,6 +150,31 @@ def test_demo_pipeline_is_deterministic_and_offline(demo_on, monkeypatch):
     assert first.rejected_control_ids == [DEMO_REJECTED_ID]
 
 
+def test_demo_mode_extracts_verified_verbatim_quotes(demo_on):
+    text = (
+        "All public web endpoints and CloudFront distributions must enforce HTTPS "
+        "with TLS 1.2 or higher and redirect unencrypted HTTP requests to HTTPS "
+        "across every production environment."
+    )
+    result = mapper.map_text_to_scf(text)
+    assert result is not None
+    assert result.unverified_quotes == []
+    assert result.rejected_control_ids == [DEMO_REJECTED_ID]
+    assert result.mappings
+
+    norm_input = " ".join(text.split()).casefold()
+    for m in result.mappings:
+        assert m.source_quote
+        assert m.control_quote
+        assert not m.source_quote.startswith("DEMO:")
+        assert not m.control_quote.startswith("DEMO:")
+        assert " ".join(m.source_quote.split()).casefold() in norm_input
+        assert (
+            " ".join(m.control_quote.split()).casefold()
+            in " ".join(m.description.split()).casefold()
+        )
+
+
 def test_demo_scope_analysis(demo_on):
     with open(os.path.join(LAB, "sample_audit_scope.txt"), encoding="utf-8") as f:
         scope = f.read()

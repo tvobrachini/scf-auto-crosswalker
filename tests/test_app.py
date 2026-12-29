@@ -238,6 +238,18 @@ def test_scope_results_hidden_when_scope_changes(fake_model):
     assert _download_labels(at) == []
 
 
+def test_crosswalker_batch_all_no_relationship_does_not_crash(fake_model):
+    fake_model.payload["mappings"][0]["relationship"] = "no_relationship"
+    at = _app("🔍 SCF Auto-Crosswalker")
+    at.selectbox(key="cw_lab").set_value("aws_securityhub_finding.json").run()
+    at.button(key="cw_btn").click().run()
+    assert not at.exception
+    assert "📥 Download Ranked Summary (CSV)" not in _download_labels(at)
+    assert "📥 Download All Suggestions (CSV)" in _download_labels(at)
+    assert "📥 Download OSCAL Mapping (JSON)" in _download_labels(at)
+    assert any("no relationship" in c.value for c in at.caption)
+
+
 def test_gap_lab_picker_hides_demo_files_outside_demo_mode(scf_db, monkeypatch):
     monkeypatch.setenv("DEMO_MODE", "")  # empty, so load_dotenv() cannot restore it
     at = _app("📉 Compliance Gap Analyzer")
