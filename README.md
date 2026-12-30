@@ -48,7 +48,7 @@ What the demo does **not** show: how good the real suggestions are. The catalog 
 
 ## What it looks like
 
-All four demo screenshots below are from a `DEMO_MODE=1` run (captured on 2026-12-29 from the PR #56 and #57 branches, before they were merged into v0.2.0): the catalog is synthetic (not SCF content) and the suggestions come from the canned stand-in, not a language model. The DEMO MODE badge is visible in the sidebar of every screen. Regenerate them with [`scripts/capture_screenshots.mjs`](scripts/capture_screenshots.mjs).
+All four demo screenshots below are from a `DEMO_MODE=1` run (captured from the PR #56 and #57 branches, before they were merged into v0.2.0): the catalog is synthetic (not SCF content) and the suggestions come from the canned stand-in, not a language model. The DEMO MODE badge is visible in the sidebar of every screen. Regenerate them with [`scripts/capture_screenshots.mjs`](scripts/capture_screenshots.mjs).
 
 <table>
 <tr>
@@ -241,6 +241,7 @@ In v0.2.0: 16 test files, 332 tests passing, 98.39% coverage.
 | `tests/test_db_errors.py` | Missing, corrupt, and empty `scf_parsed.json` error messages without cross-session state, and non-fatal embeddings cache write failure |
 | `tests/test_evaluation.py`, `tests/test_onnx_encoder.py` | Gold-set construction from Security Hub and SCF mappings (including zero-padded 800-53 IDs), parsing the user guide's control pages, the retrieval and model metrics, the random baseline against brute force, the TF-IDF baseline, the evaluation CLI end to end; the ONNX encoder's truncation, padding, pooling and normalization with a fake session |
 | `tests/test_app.py` | Headless Streamlit `AppTest` runs of all three tools with a fake model: single and batch crosswalks, escaping of a malicious justification, results surviving a rerun, export buttons, scope analysis and a gap analysis on the lab CSV |
+| `tests/test_ui_pages.py` | Sidebar download and parse errors, PDF, TXT and JSON uploads, input-precedence warnings, a missing API key or database, batch failures, and stale or empty reports on the three tool pages |
 | `tests/test_ui_common.py` | `md_escape`, input `fingerprint`, `show_if_current`, `resolve_lab_file` path-traversal guard, `load_lab_files`, `cap_batch`, `extract_pdf_text` page limit, and `read_uploaded_csv` error handling |
 | `tests/test_demo.py` | `DEMO_MODE`: activation values and the production guard, every catalog record passing the `SCFControl` schema, determinism with no real model loaded, the rejected `AC-2`, stamped CSV and OSCAL exports (validated with trestle), all three tools end to end in `AppTest` with the badge visible, and demo mode off by default |
 | `tests/test_mapper.py`, `tests/test_validate_mapping.py` | Schemas, prompt context formatting and the validator |
