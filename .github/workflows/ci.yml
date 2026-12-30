@@ -120,8 +120,8 @@ jobs:
       # Audits the synced project environment (all locked runtime and dev
       # dependencies), not pip-audit's own tool environment.
       # Ignore only advisories with no upstream fix on PyPI yet (verified 2026-12-29):
-      # - PYSEC-2026-4403, PYSEC-2026-4405, PYSEC-2026-4406: orjson (transitive via
-      #   langsmith/compliance-trestle; not imported directly; affects latest 3.13.0)
+      # - PYSEC-2026-4403, PYSEC-2026-4405, PYSEC-2026-4406: orjson (development only, via
+      #   compliance-trestle; not imported directly; affects latest 3.13.0)
       # - CVE-2026-137940: pillow (PIL.ImageMath INT32_MIN/-1; ImageMath unused;
       #   affects latest 13.0.0)
       # Remove each flag as soon as a patched upstream wheel is published.

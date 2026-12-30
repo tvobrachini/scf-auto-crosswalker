@@ -6,6 +6,7 @@ Notable changes. Dates are UTC.
 
 ### Security
 - Updated `pyarrow` from 23.0.1 to 26.0.1 to fix CVE-2026-111497.
+- Updated `langsmith` from 0.14.17 to 0.18.4. It uses `meteorjson` in place of `orjson`, which has three advisories and no patched release. `orjson` is now only a development dependency, through `compliance-trestle`.
 
 ## [0.2.1] - 2026-12-30
 
