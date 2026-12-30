@@ -4,6 +4,9 @@ Notable changes. Dates are UTC.
 
 ## [Unreleased]
 
+### Security
+- Updated `pyarrow` from 23.0.1 to 26.0.1 to fix CVE-2026-111497.
+
 ## [0.2.1] - 2026-12-30
 
 Documentation only. The code is the same as in 0.2.0.
