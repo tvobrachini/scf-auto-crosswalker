@@ -4,9 +4,17 @@ Notable changes. Dates are UTC.
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-30
+
+Documentation only. The code is the same as in 0.2.0.
+
+### Fixed
+- The README and changelog described PRs #56, #57 and #58 as unmerged. They are part of 0.2.0 (#60).
+- The README test table now lists `tests/test_ui_pages.py` (#60).
+
 ## [0.2.0] - 2026-12-29
 
-This release covers `main` through PR #46 (`05abdb6`) plus PR #55 (`74c9d42`). Companion PRs #56, #57, and #58 are not included in this branch. The refreshed demo screenshots in `docs/screenshots/` were captured from the companion PR #56 and PR #57 stack.
+This release covers `main` through PR #59, including PR #55 (CPU-only PyTorch and dependency updates), PR #56 (core security and bug fixes), PR #57 (UI polish and accessibility), and PR #58 (test coverage). The demo screenshots in `docs/screenshots/` were captured from the PR #56 and #57 branches before they were merged.
 
 ### Added
 - Gap Analyzer reports coverage per framework requirement (for example, 8 of 61 SOC 2 criteria with a listed control) across three tabs (**By requirement**, **Controls not listed**, and **Full Checklist**), each with its own CSV download. SOC 2 points of focus roll up to their criterion and ISO 27001 list items to their clause (ADR-011).
