@@ -4,6 +4,14 @@ Notable changes. Dates are UTC.
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-30
+
+Documentation only. The code is the same as in 0.2.0.
+
+### Fixed
+- The README and changelog described PRs #56, #57 and #58 as unmerged. They are part of 0.2.0 (#60).
+- The README test table now lists `tests/test_ui_pages.py` (#60).
+
 ## [0.2.0] - 2026-12-29
 
 This release covers `main` through PR #59, including PR #55 (CPU-only PyTorch and dependency updates), PR #56 (core security and bug fixes), PR #57 (UI polish and accessibility), and PR #58 (test coverage). The demo screenshots in `docs/screenshots/` were captured from the PR #56 and #57 branches before they were merged.

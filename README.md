@@ -229,7 +229,7 @@ uv run pre-commit run --all-files         # ruff, ruff-format, bandit, detect-se
 
 The suite needs no network access and no API keys. A bag-of-words encoder stands in for the embedding model, and a fake chat model stands in for OpenRouter.
 
-In v0.2.0: 16 test files, 332 tests passing, 98.39% coverage.
+In v0.2.1: 16 test files, 332 tests passing, 98.39% coverage.
 
 | Test file | What it checks |
 |---|---|
